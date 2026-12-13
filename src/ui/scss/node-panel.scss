@@ -105,6 +105,27 @@
     line-height: $line-height-prose;
 }
 
+// an RGB-D import node's part: a heading, its figures and its settings
+.nd-rgbd {
+    display: flex;
+    flex-direction: column;
+
+    .nd-value {
+        flex: 1 1 auto;
+        min-width: 0;
+        overflow-wrap: anywhere;
+    }
+}
+
+.nd-section {
+    margin-top: $pad-y;
+    padding: $pad-y $pad-x;
+    border-top: $border-width solid $ink-3;
+    color: $ink-5;
+    font-family: $font-mono;
+    font-size: $font-size-sm;
+}
+
 .nd-empty {
     padding: $pad-x;
     color: $ink-4;

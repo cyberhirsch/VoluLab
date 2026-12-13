@@ -22,7 +22,21 @@ interface FrameSource {
     // used for every frame, and showFrame moves the persistent splat to
     // another frame without new data.
     showFrame?(splat: Splat, index: number): void;
+
+    // A source loaded frame by frame that plays beside the others (an
+    // RGB-D recording) rather than in the one slot: each has an object
+    // of its own, as a model played on the GPU does.
+    readonly beside?: boolean;
 }
+
+/** a source loaded frame by frame into an object of its own, beside the others */
+type Player = {
+    source: FrameSource;
+    splat: Splat;
+    current: number;
+    loading: Promise<void> | null;
+    next: number;
+};
 
 // PLY sequence: a set of frameNNNN.ply files, sorted by trailing frame number.
 class PlyFrameSource implements FrameSource {
@@ -93,6 +107,9 @@ const registerSequenceEvents = (events: Events, scene: Scene) => {
     // the GPU-played models, by the object each plays in
     let gpuSources = new WeakMap<Splat, FrameSource>();
 
+    // the sources played frame by frame beside the others, by their object
+    let players = new Map<Splat, Player>();
+
     // apply a frame's data to the persistent splat, creating it on the first frame
     const applyFrame = async (data: FrameData, frame: number, from: FrameSource) => {
         if (!splat) {
@@ -141,6 +158,73 @@ const registerSequenceEvents = (events: Events, scene: Scene) => {
         const frames = others.length ? Math.max(events.invoke('timeline.frames') ?? 0, from.frameCount) : from.frameCount;
         events.fire('timeline.setFrames', frames);
         return added;
+    };
+
+    // the frame a beside source shows at a timeline frame: a shorter one
+    // holds its last frame
+    const besideFrame = (player: Player, frame: number) => Math.max(0, Math.min(player.source.frameCount - 1, frame));
+
+    /**
+     * Load a frame into a beside source's object. One load at a time per
+     * object: a frame asked for meanwhile waits, and only the newest one
+     * asked for is loaded after it (scrubbing).
+     */
+    const playBeside = (player: Player, frame: number, force = false): Promise<void> => {
+        const target = besideFrame(player, frame);
+        if (player.loading) {
+            player.next = target;
+            if (force) player.current = -1;
+            return player.loading;
+        }
+        if (!force && target === player.current) return Promise.resolve();
+        // out of the scene (its import node deleted): nothing to show
+        if (!player.splat.scene) return Promise.resolve();
+        player.loading = (async () => {
+            try {
+                const data = await player.source.getFrame(target);
+                if (players.get(player.splat) !== player || !player.splat.scene) {
+                    discardAsset(data.asset);
+                    return;
+                }
+                await player.splat.replaceData(data.asset);
+                player.current = target;
+                // the edits on it are run again against this frame
+                await events.invoke('edit.reapplyAll', [player.splat]);
+            } catch (error) {
+                console.error(error);
+            } finally {
+                player.loading = null;
+                if (player.next !== -1) {
+                    const next = player.next;
+                    player.next = -1;
+                    if (next !== player.current) await playBeside(player, next);
+                }
+            }
+        })();
+        return player.loading;
+    };
+
+    /** a source played frame by frame beside the others: its first frame, in an object of its own */
+    const addBeside = async (from: FrameSource) => {
+        const frame = Math.max(0, (events.invoke('timeline.frame') as number) ?? 0);
+        const at = Math.max(0, Math.min(from.frameCount - 1, frame));
+        const data = await from.getFrame(at);
+        const added = new Splat(data.asset, data.rotation);
+        await scene.add(added);
+        players.set(added, { source: from, splat: added, current: at, loading: null, next: -1 });
+        fitTimeline(added); // eslint-disable-line no-use-before-define
+        return added;
+    };
+
+    /**
+     * The timeline as long as a beside source: alone in the scene, its
+     * length; with other moving things, at least its length.
+     */
+    const fitTimeline = (of: Splat) => {
+        const own = players.get(of)?.source.frameCount ?? 0;
+        if (own <= 1) return;
+        const others = (scene.getElementsByType(ElementType.splat) as Splat[]).some(s => s !== of && ((s.motion && s.motionFrames > 0) || (players.get(s)?.source.frameCount ?? 0) > 1));
+        events.fire('timeline.setFrames', others ? Math.max(events.invoke('timeline.frames') ?? 0, own) : own);
     };
 
     // let go of the source and its splat without touching the scene
@@ -251,7 +335,9 @@ const registerSequenceEvents = (events: Events, scene: Scene) => {
     // played on the GPU is added beside the others, one loaded frame by
     // frame takes the slot
     events.on('sequence.setSource', (newSource: FrameSource) => {
-        if (newSource.showFrame) {
+        if (newSource.beside) {
+            addBeside(newSource).catch(e => console.error(e));
+        } else if (newSource.showFrame) {
             addGpu(newSource).catch(e => console.error(e));
         } else {
             setSource(newSource);
@@ -264,6 +350,7 @@ const registerSequenceEvents = (events: Events, scene: Scene) => {
      * in the slot for one loaded frame by frame.
      */
     events.function('sequence.add', async (newSource: FrameSource): Promise<Splat | null> => {
+        if (newSource.beside) return await addBeside(newSource);
         if (newSource.showFrame) return await addGpu(newSource);
         setSource(newSource);
         await events.invoke('plysequence.setFrameAsync', 0);
@@ -277,10 +364,38 @@ const registerSequenceEvents = (events: Events, scene: Scene) => {
     /** the source an object plays from: a model on the GPU, or the slot's */
     events.function('sequence.sourceOf', (of: Splat | null) => {
         if (!of) return null;
-        return gpuSources.get(of) ?? (of === splat ? source : null);
+        return gpuSources.get(of) ?? players.get(of)?.source ?? (of === splat ? source : null);
     });
 
+    /**
+     * Load a beside source's frame again, its settings changed: in place,
+     * keeping the object and the nodes on it. Resolves once it is shown.
+     */
+    events.function('sequence.reload', (of: Splat) => {
+        const player = players.get(of);
+        if (!player) return Promise.resolve();
+        fitTimeline(of);
+        return playBeside(player, Math.max(0, (events.invoke('timeline.frame') as number) ?? 0), true);
+    });
+
+    /**
+     * An object already in the scene (a project's, stored as the frame it
+     * showed) handed to a beside source, which loads the timeline's frame
+     * into it. Resolves once that is shown.
+     */
+    events.function('sequence.adopt', (of: Splat, from: FrameSource) => {
+        const player: Player = { source: from, splat: of, current: -1, loading: null, next: -1 };
+        players.set(of, player);
+        fitTimeline(of);
+        return playBeside(player, Math.max(0, (events.invoke('timeline.frame') as number) ?? 0), true);
+    });
+
+    // the objects beside sources play in, and the longest of them
+    events.function('sequence.beside', () => [...players.keys()]);
+    events.function('sequence.besideFrames', () => Math.max(0, ...[...players.values()].map(p => p.source.frameCount)));
+
     events.on('timeline.frame', async (frame: number) => {
+        players.forEach(player => playBeside(player, frame));
         await setFrame(frame);
     });
 
@@ -288,6 +403,8 @@ const registerSequenceEvents = (events: Events, scene: Scene) => {
     events.on('scene.clear', () => {
         release();
         gpuSources = new WeakMap();
+        players.forEach(player => player.source.destroy());
+        players = new Map();
     });
 
     // "Remove Splat" destroys the sequence's splat directly: the sequence
@@ -298,18 +415,28 @@ const registerSequenceEvents = (events: Events, scene: Scene) => {
         if (splat && element === splat && !events.invoke('edit.applying')) {
             release();
         }
+        const player = players.get(element as Splat);
+        if (player && !events.invoke('edit.applying')) {
+            players.delete(player.splat);
+            player.source.destroy();
+        }
     });
 
     // Async per-frame advance for the video renderer (render.ts). Awaits the frame
     // swap so the splat is ready to sort, then returns the (persistent) splat when
     // the frame actually changed, or null when it didn't. Name kept for render.ts.
     events.function('plysequence.setFrameAsync', async (frame: number): Promise<Splat | null> => {
+        // the beside sources to this frame too, all at once
+        const beside = Promise.all([...players.values()].map(player => playBeside(player, frame)));
+
         // if a load is already in flight, wait for it (and any frame it
         // chains on) before deciding
         // eslint-disable-next-line no-unmodified-loop-condition
         while (loading && loadingPromise) {
             await loadingPromise.catch((): void => undefined);
         }
+
+        await beside;
 
         if (!source || frame < 0 || (frame >= source.frameCount && !source.showFrame)) {
             return null;

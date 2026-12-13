@@ -7,6 +7,7 @@ import { buildInspectNode, registerViewerBadge } from './inspect-panel';
 import { addKeyControls } from './keyframe-ui';
 import { i18n } from './localization';
 import { buildMotionNode, PanelKit } from './motion-node-panel';
+import { buildRgbdImportFace, buildRgbdPointsFace } from './rgbd-face';
 import { buildSelectionNodeFace } from './select-nodes-face';
 import { fieldDefault } from './value-fields';
 import { SceneAudio } from '../audio/scene-audio';
@@ -15,6 +16,7 @@ import { Events } from '../events';
 import { isInspectOp } from '../inspect-ops';
 import { paramOf } from '../keyframes';
 import { type FieldNode, type FieldSpec, isFieldNode } from '../look/fields';
+import { RgbdImportOp, RgbdPointsOp } from '../rgbd/rgbd-ops';
 import { SceneCamera } from '../scene-camera';
 import { SceneLight } from '../scene-light';
 import { SelectQuery, describeQuery, isParametric } from '../select-query';
@@ -103,6 +105,10 @@ class NodePanel extends Container {
             this.rebuild();
         });
         events.on('splat.name', () => this.rebuild());
+        events.on('rgbd.changed', () => this.rebuild());
+        events.on('dataset.statusChanged', (op: unknown) => {
+            if (op instanceof RgbdImportOp) this.rebuild();
+        });
         events.on('splat.visibility', () => this.rebuild());
         events.on('edit.changed', () => this.rebuild());
         events.on('tool.activated', () => this.rebuild());
@@ -389,6 +395,18 @@ class NodePanel extends Container {
                 this.body.appendChild(panel);
                 return;
             }
+        }
+
+        // the RGB-D nodes: the import node before the capture import node it extends
+        if (op instanceof RgbdImportOp) {
+            this.empty.hidden = true;
+            this.body.appendChild(buildRgbdImportFace(this.events, op));
+            return;
+        }
+        if (op instanceof RgbdPointsOp) {
+            this.empty.hidden = true;
+            this.body.appendChild(buildRgbdPointsFace(this.events, op));
+            return;
         }
 
         if (op instanceof DatasetOp) {

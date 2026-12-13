@@ -2,7 +2,7 @@ import { Container } from '@playcanvas/pcui';
 
 import { SceneAudio } from '../audio/scene-audio';
 import { isGone } from '../edit-history';
-import { AnimTrackEditOp, DatasetOp, PoseOp, EditOp, isImageNode, LightPoseOp, MultiOp, PlacePivotOp, PortSpec, PrimitivePoseOp, SelectOp, SelectStep, ShapeTransformOp, SourceKind, TransformNodeOp, isDatasetInput, principalOp } from '../edit-ops';
+import { AnimTrackEditOp, DatasetOp, PoseOp, EditOp, isImageNode, LightPoseOp, MultiOp, OutputSpec, PlacePivotOp, PortSpec, PrimitivePoseOp, SelectOp, SelectStep, ShapeTransformOp, SourceKind, TransformNodeOp, isDatasetInput, principalOp } from '../edit-ops';
 import { Events } from '../events';
 import { LOOK_LABELS, LOOK_NODES } from '../look/nodes';
 import { SceneCamera } from '../scene-camera';
@@ -129,6 +129,8 @@ const OP_LABELS: Record<string, string> = {
     voxelise: 'voxelise',
     addVoxels: 'import voxels',
     dataset: 'import',
+    rgbdImport: 'import rgb-d',
+    rgbdPoints: 'points',
     pose: 'pose',
     resize: 'resize',
     camera: 'camera',
@@ -283,6 +285,8 @@ interface NodeModel {
     ports?: PortSpec[];
     /** what its output carries, named beside it: images, cameras */
     outLabel?: string;
+    /** several named outputs in place of the one, a row each down the right edge (an RGB-D import node) */
+    outputs?: OutputSpec[];
     /** what a wire dragged out of this node carries, most specific first */
     offers?: Offer[];
     /**
@@ -299,18 +303,26 @@ interface EdgeModel {
     to: NodeModel;
     /** the named input it arrives at, rather than the chain's */
     port?: string;
+    /** the named output it leaves from, for a node with several */
+    out?: string;
 }
 
 // A node is its title band, plus a row per named input under it. The chain's
 // input and the output sit level with the title; the named inputs each have a
 // row of their own, so a node grows down with what it takes.
 const nodeH = (node: NodeModel) => {
-    const rows = (node.ports?.length ?? 0) + (node.audio?.length ? 1 : 0);
+    const rows = Math.max(node.ports?.length ?? 0, node.outputs?.length ?? 0) + (node.audio?.length ? 1 : 0);
     return rows ? NODE_H + rows * PORT_ROW + PORT_FOOT : NODE_H;
 };
 
 // an import node's audio output: the row after its named inputs
-const audioY = (node: NodeModel) => NODE_H + (node.ports?.length ?? 0) * PORT_ROW + PORT_ROW / 2;
+const audioY = (node: NodeModel) => NODE_H + Math.max(node.ports?.length ?? 0, node.outputs?.length ?? 0) * PORT_ROW + PORT_ROW / 2;
+
+// where a named output sits down the node's right edge; the chain's output for none
+const outY = (node: NodeModel, name?: string) => {
+    const k = name ? (node.outputs ?? []).findIndex(o => o.name === name) : -1;
+    return k < 0 ? NODE_H / 2 : NODE_H + k * PORT_ROW + PORT_ROW / 2;
+};
 
 // where a named input sits down the node's left edge, from its top
 const portY = (node: NodeModel, name: string) => {
@@ -851,6 +863,7 @@ class GraphPanel extends Container {
                     bypassed: !!op.bypassed,
                     ports: livePorts(op),
                     outLabel: (op as any).outputLabel,
+                    outputs: (op as any).outputPorts,
                     key: op
                 });
                 // a node with named inputs is wired through those alone, and
@@ -986,8 +999,10 @@ class GraphPanel extends Container {
                 // a pose node's cameras come from the end of its lane, as
                 // the transform nodes there leave them
                 const lane = lanes.get(port.source) ?? (port.source instanceof PoseOp ? lanes.get(port.source.output) : undefined);
-                const from = lane?.length ? lane[lane.length - 1] : nodes.find(n => n.key === port.source);
-                if (from) edges.push({ from, to: node, port: port.name });
+                // a node with several outputs: from the RGB-D import node itself, at the named one
+                const many = port.sourcePort ? nodes.find(n => n.key === port.source && n.outputs?.length) : undefined;
+                const from = many ?? (lane?.length ? lane[lane.length - 1] : nodes.find(n => n.key === port.source));
+                if (from) edges.push({ from, to: node, port: port.name, ...(many ? { out: port.sourcePort } : {}) });
             });
         });
 
@@ -1151,8 +1166,31 @@ class GraphPanel extends Container {
             el.appendChild(label);
         });
 
+        // several named outputs, a row each down the right edge, each its own wire
+        node.outputs?.forEach((out) => {
+            const y = outY(node, out.name);
+            const stud = document.createElement('div');
+            stud.className = 'gn-port gn-port-out';
+            stud.style.top = `${y - 3}px`;
+            stud.title = `${out.label}: drag out to wire it`;
+            this.bindPortDrag(stud, node, { name: out.name, offers: [{ kind: out.kind, source: node.key }] });
+            el.appendChild(stud);
+
+            const label = document.createElement('div');
+            label.className = 'gn-port-label gn-port-label-out';
+            label.textContent = out.label;
+            label.style.top = `${y}px`;
+            el.appendChild(label);
+        });
+        if (node.outputs?.length && !node.ports) {
+            const rule = document.createElement('div');
+            rule.className = 'gn-port-rule';
+            rule.style.top = `${NODE_H - 1}px`;
+            el.appendChild(rule);
+        }
+
         // an output writes a file; nothing hangs off the far side of it
-        if (!node.terminal) {
+        if (!node.terminal && !node.outputs?.length) {
             const outPort = document.createElement('div');
             outPort.className = 'gn-port gn-port-out';
             outPort.style.top = `${NODE_H / 2 - 3}px`;
@@ -1163,7 +1201,7 @@ class GraphPanel extends Container {
         // an import node's audio output, in a row of its own under the inputs
         if (node.audio?.length) {
             const y = audioY(node);
-            if (!node.ports) {
+            if (!node.ports && !node.outputs?.length) {
                 const rule = document.createElement('div');
                 rule.className = 'gn-port-rule';
                 rule.style.top = `${NODE_H - 1}px`;
@@ -1306,20 +1344,21 @@ class GraphPanel extends Container {
      * offered: the chain is linear, so attaching one means appending to that
      * object's chain - there is nowhere else a new node could go.
      */
-    private bindPortDrag(port: HTMLElement, node: NodeModel) {
+    private bindPortDrag(port: HTMLElement, node: NodeModel, out?: { name: string, offers: Offer[] }) {
         port.addEventListener('pointerdown', (e: PointerEvent) => {
             if (e.button !== 0) return;
             // the node's own drag handler must not also claim this press
             e.stopPropagation();
             e.preventDefault();
 
-            const from = { x: node.x + NODE_W, y: node.y + NODE_H / 2 };
+            const offers = out?.offers ?? node.offers ?? [];
+            const from = { x: node.x + NODE_W, y: node.y + outY(node, out?.name) };
             const link = document.createElementNS(SVG_NS, 'path');
             link.setAttribute('class', 'gn-link');
             this.edges.appendChild(link);
 
             // the inputs this wire could go into light up while it is held
-            const kinds = (node.offers ?? []).map(o => o.kind);
+            const kinds = offers.map(o => o.kind);
             const ready = [...this.stage.querySelectorAll<HTMLElement>('.gn-port-named')].filter((stud) => {
                 if (stud.parentElement === port.parentElement) return false;
                 return (stud.dataset.accepts ?? '').split(' ').some(k => kinds.includes(k as SourceKind));
@@ -1373,9 +1412,22 @@ class GraphPanel extends Container {
                 // then it goes in - an import node's dataset into a train node
                 const at = this.toStage(ev.clientX, ev.clientY);
                 const target = this.nodeAt(at, node);
-                const fit = target ? this.portFor(target, node.offers ?? [], at) : null;
+                const fit = target ? this.portFor(target, offers, at) : null;
                 if (fit) {
                     this.events.fire('graph.connect', target.key, fit.port.name, fit.offer.source);
+                    return;
+                }
+
+                // an RGB-D stream released over nothing: a points node for it
+                if (out && out.offers[0]?.kind !== 'images') {
+                    showContextMenu(doc, ev.clientX, ev.clientY, [{
+                        label: 'points',
+                        action: () => {
+                            this.events.invoke('rgbd.addPoints', node.key)?.then?.((op: object) => {
+                                if (op) this.positions.set(op, { x: at.x, y: at.y - NODE_H / 2 });
+                            });
+                        }
+                    }]);
                     return;
                 }
                 if (target && mergesInto(target)) {
@@ -1671,11 +1723,11 @@ class GraphPanel extends Container {
         this.edges.setAttribute('height', `${height}`);
         this.edges.setAttribute('viewBox', `0 0 ${width} ${height}`);
 
-        edges.forEach(({ from, to, port }) => {
+        edges.forEach(({ from, to, port, out }) => {
             // out of the right edge, into the left: the chain's input level
             // with the title, a named input at its own row
             const x1 = from.x + NODE_W;
-            const y1 = from.y + NODE_H / 2;
+            const y1 = from.y + outY(from, out);
             const x2 = to.x;
             const y2 = to.y + (port ? portY(to, port) : NODE_H / 2);
             // the bend keeps a backwards edge from cutting straight through the
@@ -1735,6 +1787,12 @@ class GraphPanel extends Container {
                 // node arrives pending, and its face in the node pane runs it
                 label: 'add training node',
                 action: () => this.events.invoke('training.addNode')
+            },
+            {
+                // an RGB-D recording's pixels into gaussians, wired by hand:
+                // rgb, depth and cameras from an RGB-D import node
+                label: 'add points node',
+                action: () => this.events.invoke('rgbd.addPoints')
             },
             {
                 // the capture's nodes, wired by hand: poses for photos,

@@ -9,6 +9,10 @@ import { Events } from './events';
 import { BrowserFileSystem, MappedReadFileSystem } from './io';
 import { heicToJpeg, isHeic } from './io/heic';
 import { readVox } from './io/read/vox';
+import { isPackedMetadata } from './rgbd/packed-video';
+import { classifyVideo, isRgbdSequence, isRgbdZip } from './rgbd/rgbd-import';
+import type { RgbdOrigin } from './rgbd/rgbd-source';
+import type { RgbdSettings } from './rgbd/rgbd-types';
 import { Scene } from './scene';
 import { Splat } from './splat';
 import { bakeDebugColor, SerializeSettings, serializeSog, serializeSpz, serializeViewer, SogSettings, SpzSettings, ViewerExportSettings, WebGPUUnavailableError, writeSplatFile } from './splat-serialize';
@@ -513,6 +517,45 @@ const initFileHandler = (scene: Scene, events: Events, dropTarget: HTMLElement) 
         }
     });
 
+    // An RGB-D recording: an import node of its own beside the scene,
+    // played frame by frame or fused (rgbd/rgbd-import.ts)
+    const importRgbd = async (origin: RgbdOrigin, settings?: Partial<RgbdSettings>) => {
+        events.fire('startSpinner');
+        try {
+            return await events.invoke('rgbd.import', origin, origin.name, settings) as Splat | null;
+        } catch (error) {
+            await showLoadError(error.message ?? error, origin.name);
+            return null;
+        } finally {
+            events.fire('stopSpinner');
+        }
+    };
+
+    // Camera footage: frames go straight to pose estimation (browser or
+    // bridge); failing both they land on disk with the COLMAP kit and an
+    // import node waits. Also where an RGB-D import node is switched to
+    // being footage.
+    const importCaptureVideo = async (contents: Blob, filename: string) => {
+        if (await posesReady()) {
+            // the import node holds the video; its pose node extracts the
+            // frames when its job gets its turn, so several videos do not
+            // all sit in memory at once
+            const file = contents instanceof File ? contents : new File([contents], filename);
+            const op = events.invoke('dataset.addNode', { kind: 'video', file }, filename, countFiles([filename]));
+            events.invoke('pose.addNode', op, 'sequential');
+            return op;
+        }
+        const wrote = await ingestVideo(contents instanceof File ? contents : new File([contents], filename), events);
+        if (wrote) {
+            const op = events.invoke('dataset.addNode', null, i18n.t('training.awaiting-poses'), countFiles([filename]));
+            op?.markAwaiting(i18n.t('training.awaiting-poses'));
+            return op;
+        }
+        return null;
+    };
+
+    events.function('import.videoAsCapture', importCaptureVideo);
+
     // import splat model(s) - handles single files, SOG, and LCC formats
     const importSplatModel = async (files: ImportFile[], animationFrame: boolean) => {
         try {
@@ -562,7 +605,7 @@ const initFileHandler = (scene: Scene, events: Events, dropTarget: HTMLElement) 
     };
 
     // figure out what the set of files are (ply sequence, document, sog set, ply) and then import them
-    const importFiles = async (files: ImportFile[], animationFrame = false) => {
+    const importFiles = async (files: ImportFile[], animationFrame = false, videosChecked = false): Promise<Splat[]> => {
         // Thumbs.db, desktop.ini and the like ride along in dropped folders
         files = files.filter(f => !isIgnoredFile(f.filename));
 
@@ -589,7 +632,52 @@ const initFileHandler = (scene: Scene, events: Events, dropTarget: HTMLElement) 
 
         const result: Splat[] = [];
 
-        if (isPlySequence(filenames)) {
+        // Videos are camera footage for the capture path, or packed RGB-D
+        // videos: told by a Record3D or Depthkit metadata file dropped
+        // with them, by their own metadata or by their first frames, and
+        // where none of that settles it the user is asked
+        // (rgbd/rgbd-import.ts). An RGB-D video, and the metadata file
+        // that went with it, are taken out; the rest is imported as usual.
+        const isVideo = (name: string) => ['.mp4', '.mov', '.webm', '.mkv'].some(ext => name.endsWith(ext));
+        const videos = files.filter((_, i) => isVideo(filenames[i]));
+        if (videos.length && !videosChecked && !isRgbdSequence(filenames)) {
+            const metas: ImportFile[] = [];
+            for (const f of files) {
+                if (/\.(?:json|txt)$/i.test(f.filename) && f.contents && f.contents.size < 4e6 && isPackedMetadata(await f.contents.text())) {
+                    metas.push(f);
+                }
+            }
+            const meta = metas[0]?.contents ? { name: metas[0].filename, data: metas[0].contents as Blob } : undefined;
+            const metaText = meta ? await meta.data.text() : undefined;
+            const taken = new Set<ImportFile>();
+            for (const v of videos) {
+                const file = v.contents ?? await (await fetch(v.url)).blob();
+                events.fire('startSpinner');
+                let kind;
+                try {
+                    kind = await classifyVideo(events, file, v.filename, metaText);
+                } finally {
+                    events.fire('stopSpinner');
+                }
+                if (kind?.kind === 'video') continue;
+                // cancelled: not imported at all
+                taken.add(v);
+                if (!kind) continue;
+                metas.forEach(m => taken.add(m));
+                const splat = await importRgbd({ kind: 'video', name: v.filename, file, ...(meta ? { meta } : {}) }, kind.settings);
+                if (splat) result.push(splat);
+            }
+            const rest = files.filter(f => !taken.has(f));
+            if (!rest.length) return result;
+            return [...result, ...await importFiles(rest, animationFrame, true)];
+        }
+
+        if (isRgbdSequence(filenames)) {
+            // an RGB-D image sequence: colour and depth frames and the camera
+            const all = await Promise.all(files.map(async f => ({ name: f.filename, data: (f.contents ?? await (await fetch(f.url)).blob()) as Blob })));
+            const splat = await importRgbd({ kind: 'files', name: i18n.t('rgbd.sequence-name'), files: all });
+            if (splat) result.push(splat);
+        } else if (isPlySequence(filenames)) {
             // handle ply sequence
             events.fire('sequence.setPlyFrames', files.map(f => f.contents));
             showFirstFrame(events);
@@ -685,26 +773,17 @@ const initFileHandler = (scene: Scene, events: Events, dropTarget: HTMLElement) 
                     // a zip is a dataset for training - Brush sniffs the
                     // contents. Kept as the blob it is: read when training starts
                     const contents = files[i].contents ?? await (await fetch(files[i].url)).blob();
+                    if (await isRgbdZip(contents)) {
+                        // unless it holds an RGB-D sequence
+                        const splat = await importRgbd({ kind: 'zip', name: files[i].filename, blob: contents });
+                        if (splat) result.push(splat);
+                        continue;
+                    }
                     events.invoke('dataset.addNode', { kind: 'bytes', bytes: contents, name: files[i].filename }, files[i].filename);
                 } else if (['.mp4', '.mov', '.webm', '.mkv'].some(ext => filename.endsWith(ext))) {
-                    // video: frames go straight to pose estimation (browser
-                    // or bridge); failing both they land on disk with the
-                    // COLMAP kit and an import node waits
+                    // camera footage (an RGB-D video was taken out above)
                     const contents = files[i].contents ?? new File([await (await fetch(files[i].url)).blob()], files[i].filename);
-                    if (await posesReady()) {
-                        // the import node holds the video; its pose node
-                        // extracts the frames when its job gets its turn, so
-                        // several videos do not all sit in memory at once
-                        const file = contents instanceof File ? contents : new File([contents], files[i].filename);
-                        const op = events.invoke('dataset.addNode', { kind: 'video', file }, files[i].filename, countFiles([files[i].filename]));
-                        events.invoke('pose.addNode', op, 'sequential');
-                    } else {
-                        const wrote = await ingestVideo(contents, events);
-                        if (wrote) {
-                            const op = events.invoke('dataset.addNode', null, i18n.t('training.awaiting-poses'), countFiles([files[i].filename]));
-                            op?.markAwaiting(i18n.t('training.awaiting-poses'));
-                        }
-                    }
+                    await importCaptureVideo(contents, files[i].filename);
                 } else if (isAudioFile(filename)) {
                     // an audio file: an import node with an audio output, played with the timeline
                     const contents = files[i].contents ?? await (await fetch(files[i].url)).blob();

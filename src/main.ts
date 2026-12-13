@@ -17,6 +17,7 @@ import { registerMotionNodes } from './motion-nodes';
 import { registerPreferences } from './preferences';
 import { registerPublishEvents } from './publish';
 import { registerRenderEvents } from './render';
+import { registerRgbdEvents } from './rgbd/rgbd-import';
 import { Scene } from './scene';
 import { getSceneConfig } from './scene-config';
 import { registerSelectionEvents } from './selection';
@@ -288,6 +289,7 @@ const main = async () => {
     registerMotionNodes(events, scene, editorUI.canvasContainer.dom);
     registerSelectionEvents(events, scene);
     registerSequenceEvents(events, scene);
+    registerRgbdEvents(events, scene);
     registerTghParityEvents(events);
     registerDocEvents(scene, events);
     registerRenderEvents(scene, events);

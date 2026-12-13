@@ -48,8 +48,10 @@ interface EditOp {
  * gaussians a select node picked, a primitive, or a training dataset.
  */
 // a capture's photos (or a posed dataset carrying its cameras), and the
-// cameras a pose node found for them
-type SourceKind = 'object' | 'selection' | 'primitive' | 'images' | 'cameras';
+// cameras a pose node found for them; an RGB-D recording's depth frames,
+// its confidence maps and its cameras (intrinsics, and poses where it has
+// them), which go into a points node and nowhere else
+type SourceKind = 'object' | 'selection' | 'primitive' | 'images' | 'cameras' | 'depth' | 'confidence' | 'rgbd-cameras';
 
 /**
  * A named input on a node, besides the object's own chain: what it is
@@ -62,6 +64,19 @@ interface PortSpec {
     label: string;
     accepts: SourceKind[];
     source: object | null;
+    /** which of the source's named outputs the wire comes out of, for a node with several */
+    sourcePort?: string;
+}
+
+/**
+ * A named output, for a node that hands on several things at once (an
+ * RGB-D import node: rgb, depth, cameras, confidence). The graph draws one
+ * port per entry; a wire dragged out of it carries that one kind.
+ */
+interface OutputSpec {
+    name: string;
+    label: string;
+    kind: SourceKind;
 }
 
 const enum BitOp {
@@ -3357,6 +3372,7 @@ const placedBy = (op: EditOp): object | null => {
 
 export {
     EditOp,
+    type OutputSpec,
     type PortSpec,
     type SourceKind,
     SelectMode,

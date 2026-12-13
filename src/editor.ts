@@ -689,7 +689,8 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
         timeMapsChanged = false;
         const spans = movingSplats().map(s => s.timeSpan);
         if (spans.length) {
-            events.fire('timeline.setFrames', Math.max(...spans));
+            // and no shorter than a recording played frame by frame beside them
+            events.fire('timeline.setFrames', Math.max(...spans, events.invoke('sequence.besideFrames') ?? 0));
         }
     });
 

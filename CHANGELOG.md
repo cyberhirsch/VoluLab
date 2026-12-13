@@ -9,6 +9,82 @@ months finds out why before they change it.
 
 ---
 
+## Packed RGB-D video, and telling it from camera footage
+
+An mp4 or webm with colour and depth in one frame is read with WebCodecs
+(mediabunny's CanvasSink): side by side or one above the other, depth as
+hue or grey over a set range. Record3D (depth left as hue over 0..3 m, K
+from metadata.json or the mp4's tags) and Depthkit combined-per-pixel
+(colour on top, hue between nearClip and farClip, intrinsics from its
+metadata file) are set up from their metadata; anything else from the
+import node's settings. Playback walks one decoder forward rather than
+seeking for every frame.
+
+A dropped video used to go straight to the capture path - an import node
+and a pose node posing it - and an RGB-D video did too. Now a video is
+footage unless something says RGB-D: a Record3D or Depthkit metadata file
+dropped with it, that metadata in its own tags, or its first two frames,
+where one half is pure hue (or colourless and smoother than the other)
+and the other is in colour. Where they disagree or only half fit - or the
+name says RGB-D - the user is asked, with the packing found chosen. The
+capture import node has "read as RGB-D video", the RGB-D import node
+"camera footage", to switch an import that went the wrong way.
+
+Hue survives video coding badly: on generated data the wall came back
+4.6 mm off with the default (untagged BT.601) encode and 20 mm off with a
+BT.709-tagged one; the sphere's median error was about 1-2 cm. Packed
+video is centimetre-grade.
+
+## RGB-D import: image sequences, an import node and a points node
+
+Colour plus depth recordings come in as two nodes (docs/rgbd-import.md).
+The import node (`import rgb-d`, rgbd/rgbd-ops.ts) only reads the
+recording and hands its streams on, each from an output of its own: rgb,
+depth, cameras (intrinsics and per-frame poses) and confidence where the
+recording has it. The points node takes those in, back-projects the
+pixels and makes an object; it holds the settings. Splitting them is what
+lets the colour frames also feed a resize, crop or pose node, and a pose
+node's cameras feed the points node.
+
+The graph learned two things for this: a node can have several named
+outputs, a row each down its right edge (`outputPorts`, drawn by
+graph-panel.ts, each with its own wire), and three new wire kinds -
+`depth`, `confidence`, `rgbd-cameras` - so a depth wire lights up only a
+depth input. The RGB-D cameras are not the `cameras` kind on purpose: a
+train node's cameras input takes `cameras` and needs a COLMAP model,
+which a recording does not have. The points node's cameras input takes
+both.
+
+Sequences: VoluLab's own layout (rgbd.json), TUM (rgb.txt, depth.txt,
+groundtruth.txt, scale 5000) and Open3D / Redwood (camera_intrinsic.json,
+.log trajectory), as a folder or a zip (a zip is sniffed before it is
+taken for a training dataset). 16-bit PNG depth is decoded here with the
+browser's DecompressionStream - the browser's own image decode gives 8
+bits; EXR (float/half, none/ZIP) and raw are read too.
+
+Playback: the object plays beside the rest of the scene, like a GSV,
+rather than in the PLY sequence's one slot that a new import replaces.
+sequence.ts got "beside" players: one per object, each loading only the
+newest frame asked for while one is in flight, so scrubbing coalesces,
+and the video export waits for them and sorts them. Frames are decoded on
+demand with a cache of four and the next decoded ahead, so memory stays
+flat however long the recording is.
+
+Fused mode: every n-th frame placed by its pose and merged in a voxel
+grid, one round gaussian per voxel.
+
+Projects keep the recording as it came, the settings and the wires, and
+the object as the frame it showed; reload reads the recording again.
+
+Checked on generated scenes (a sphere before a wall, analytic depth, 16-bit
+mm PNG): back-projected points lie within 0.9 mm of the surface (one
+quantum is 1 mm); with the edge filter off 320 flying pixels per frame
+land up to 44 cm off, with it on none do. Fused from 24 posed frames: max
+1.0 mm. A 300-frame 320x240 sequence decodes at about 6 ms a frame and
+converts at about 23 ms (stride 2); the JS heap levels off at about
+100 MB over repeated passes. Save and reload keep both nodes, settings
+and wires, and the object plays on.
+
 ## A dropped GSV adds an import node
 
 Dropping (or importing) a .gsv or .npz put the model in the sequence's one

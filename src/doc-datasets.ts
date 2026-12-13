@@ -44,7 +44,8 @@ type ProjectFile = { name: string, data: Blob | Uint8Array };
 
 const storeDatasets = (ops: EditOp[], cursor: number, splats: Splat[], placeOf: Place) => {
     const applied = ops.slice(0, cursor);
-    const datasets = applied.filter(o => o instanceof DatasetOp) as DatasetOp[];
+    // an RGB-D import node is stored with the RGB-D nodes (doc-rgbd.ts)
+    const datasets = applied.filter(o => o instanceof DatasetOp && o.name === 'dataset') as DatasetOp[];
     const poses = applied.filter(o => o instanceof PoseOp) as PoseOp[];
     const imageNodes = applied.filter(isImageNode);
     // where a dataset input is, among the import and image nodes stored;
@@ -448,4 +449,4 @@ const restoreDatasets = async (document: any, file: Blob, zipFs: ZipReadFileSyst
     return { wire, poses };
 };
 
-export { storeDatasets, restoreDatasets, type ProjectFile };
+export { entryBlob, storeDatasets, restoreDatasets, type ProjectFile };
