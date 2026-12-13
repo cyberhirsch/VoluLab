@@ -1,5 +1,6 @@
 import { Button, Container, Element, NumericInput, SelectInput } from '@playcanvas/pcui';
 
+import { PEAK_RATE, SceneAudio } from '../audio/scene-audio';
 import { Events } from '../events';
 import { ShortcutManager } from '../shortcut-manager';
 import { i18n } from './localization';
@@ -321,6 +322,132 @@ class Ticks extends Container {
     }
 }
 
+/**
+ * The scene's audio under the ticks: each track's waveform where it plays on
+ * the timeline, drawn from the peaks its segments were decoded with. A track
+ * that is muted, or silenced by another's solo, is drawn dim. Shown only
+ * while there is audio; a press on it scrubs like one on the ticks.
+ */
+class AudioStrip extends Container {
+    constructor(events: Events, args = {}) {
+        args = {
+            ...args,
+            id: 'audio-strip'
+        };
+
+        super(args);
+
+        const canvas = document.createElement('canvas');
+        this.dom.appendChild(canvas);
+        const playhead = document.createElement('div');
+        playhead.className = 'audio-playhead';
+        this.dom.appendChild(playhead);
+
+        const padding = 20;
+        const tracks = () => (events.invoke('audio.list') ?? []) as SceneAudio[];
+        const geometry = () => {
+            const frames = events.invoke('timeline.frames') as number;
+            const width = this.dom.getBoundingClientRect().width - padding * 2;
+            return { frames, width };
+        };
+
+        const movePlayhead = () => {
+            const { frames, width } = geometry();
+            const frame = events.invoke('timeline.frame') as number;
+            playhead.style.left = `${padding + Math.floor(frame / Math.max(1, frames - 1) * width)}px`;
+        };
+
+        const draw = () => {
+            const list = tracks();
+            this.hidden = list.length === 0;
+            if (this.hidden) return;
+
+            const rect = this.dom.getBoundingClientRect();
+            const ratio = window.devicePixelRatio || 1;
+            canvas.width = Math.max(1, Math.round(rect.width * ratio));
+            canvas.height = Math.max(1, Math.round(rect.height * ratio));
+            canvas.style.width = `${rect.width}px`;
+            canvas.style.height = `${rect.height}px`;
+            const g = canvas.getContext('2d');
+            g.setTransform(ratio, 0, 0, ratio, 0, 0);
+            g.clearRect(0, 0, rect.width, rect.height);
+
+            const { frames, width } = geometry();
+            const fps = events.invoke('timeline.frameRate') as number;
+            const mid = rect.height / 2;
+            const solo = list.some(t => t.settings.solo);
+            // seconds of scene time at a pixel column
+            const timeAt = (x: number) => (x - padding) / width * Math.max(1, frames - 1) / fps;
+
+            list.forEach((track) => {
+                const s = track.settings;
+                const silent = s.mute || (solo && !s.solo);
+                g.fillStyle = silent ? 'rgba(160, 160, 160, 0.35)' : 'rgba(127, 199, 255, 0.75)';
+                for (let x = padding; x < padding + width; x++) {
+                    const t0 = timeAt(x);
+                    const t1 = timeAt(x + 1);
+                    let peak = 0;
+                    track.segments.forEach((seg, k) => {
+                        const peaks = track.peaks[k];
+                        if (!peaks?.length) return;
+                        const a = Math.max(0, Math.floor((t0 - s.offset - seg.start) * PEAK_RATE));
+                        const b = Math.min(peaks.length, Math.ceil((t1 - s.offset - seg.start) * PEAK_RATE));
+                        for (let i = a; i < b; i++) {
+                            if (peaks[i] > peak) peak = peaks[i];
+                        }
+                    });
+                    if (peak > 0) {
+                        const h = Math.max(1, Math.min(1, peak * s.gain) * (mid - 1));
+                        g.fillRect(x, mid - h, 1, 2 * h);
+                    }
+                }
+            });
+            movePlayhead();
+        };
+
+        // a press on the strip scrubs, as one on the ticks does
+        let scrubbing = false;
+        const frameAt = (offsetX: number) => {
+            const { frames, width } = geometry();
+            return Math.max(0, Math.min(frames - 1, Math.floor((offsetX - padding) / width * (frames - 1))));
+        };
+        this.dom.addEventListener('pointerdown', (event: PointerEvent) => {
+            if (!scrubbing && event.isPrimary) {
+                scrubbing = true;
+                events.fire('timeline.scrubbing', true);
+                this.dom.setPointerCapture(event.pointerId);
+                events.fire('timeline.setFrame', frameAt(event.offsetX));
+            }
+        });
+        this.dom.addEventListener('pointermove', (event: PointerEvent) => {
+            if (scrubbing) events.fire('timeline.setFrame', frameAt(event.offsetX));
+        });
+        this.dom.addEventListener('pointerup', (event: PointerEvent) => {
+            if (scrubbing && event.isPrimary) {
+                this.dom.releasePointerCapture(event.pointerId);
+                scrubbing = false;
+                events.fire('timeline.scrubbing', false);
+            }
+        });
+
+        new ResizeObserver(() => draw()).observe(this.dom);
+        events.on('timeline.frames', draw);
+        events.on('timeline.frameRate', draw);
+        events.on('timeline.frame', movePlayhead);
+        events.on('audio.changed', draw);
+        events.on('audio.redraw', draw);
+        events.on('scene.elementAdded', (element: unknown) => {
+            if (element instanceof SceneAudio) draw();
+        });
+        events.on('scene.elementRemoved', (element: unknown) => {
+            // after it is gone from the list
+            if (element instanceof SceneAudio) requestAnimationFrame(draw);
+        });
+
+        this.hidden = true;
+    }
+}
+
 class TimelinePanel extends Container {
     constructor(events: Events, tooltips: Tooltips, args = {}) {
         args = {
@@ -514,6 +641,7 @@ class TimelinePanel extends Container {
 
         this.append(controlsWrap);
         this.append(ticks);
+        this.append(new AudioStrip(events));
 
         // ui handlers
 

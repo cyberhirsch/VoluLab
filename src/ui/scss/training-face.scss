@@ -12,6 +12,7 @@
 #relight-face,
 #debug-face,
 #primitive-face,
+#audio-face,
 #resize-image-face,
 #crop-image-face {
     display: flex;
@@ -99,6 +100,11 @@
                 outline: none;
                 border-color: $ink-4;
             }
+        }
+
+        input[type='checkbox'] {
+            width: auto;
+            accent-color: $ink-6;
         }
     }
 

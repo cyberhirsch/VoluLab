@@ -41,6 +41,34 @@ Measured in the browser with a click every second through an analyser: the
 frame shown stayed within one frame of the sound heard (frame = floor of
 the heard time, so the error lies in (-1, 0]).
 
+### Audio nodes
+
+Dropping or importing an audio file (wav, mp3, ogg/opus, m4a/aac, flac)
+makes an audio node (src/audio/audio-nodes.ts): like a primitive node it
+makes the thing it stands for, a SceneAudio track, and takes nothing in
+along a chain. Its face sets the offset in seconds or frames (one number
+shown twice), gain, mute and solo, and the kind: stereo, mono, ambisonic,
+or point with a position, reference distance and rolloff. A point source
+or a sound field can follow an object or a primitive - its `follow` input
+in the graph, or the list on its face - and its position is then in that
+thing's own space. Files are decoded at 48 kHz whatever the output runs at,
+so a track keeps one rate from import to GSV.
+
+A waveform strip under the timeline's ticks draws every track where it
+plays, dimmed when muted or silenced by a solo; a press on it scrubs.
+
+Projects store each segment's file as it came (audio_<i>_<k>.<ext>), the
+settings, and what the track follows by its place in the object or
+primitive list. Checked by saving a project with a point source following a
+box and opening it again: settings, follow and waveform come back.
+
+Time nodes: VoluLab's trim, retime, loop, freeze and offset nodes sit on one
+object's chain and change which of that object's frames a timeline frame
+shows; there is no time node for the scene as a whole. Audio therefore plays
+on the timeline's own time - its frame rate, length and wrap, which are the
+scene's - and an object's time nodes do not move it, even when a track
+follows that object. A track's own offset is how it is placed.
+
 ---
 
 ## Transform nodes on lights, primitives and camera objects

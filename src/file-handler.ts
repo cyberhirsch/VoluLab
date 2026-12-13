@@ -1,5 +1,6 @@
 import { path, Quat, Vec3 } from 'playcanvas';
 
+import { AUDIO_EXTENSIONS, isAudioFile } from './audio/audio-nodes';
 import { CreateDropHandler } from './drop-handler';
 import { ElementType } from './element';
 import { Events } from './events';
@@ -99,6 +100,12 @@ const filePickerTypes: { [key: string]: FilePickerAcceptType } = {
             'application/x-gaussian-splat-video': ['.gsv']
         }
     },
+    'audio': {
+        description: 'Audio',
+        accept: {
+            'audio/*': AUDIO_EXTENSIONS
+        }
+    },
     'pointCloud': {
         description: 'Point Cloud',
         accept: {
@@ -155,7 +162,8 @@ const allImportTypes = {
         'image/jpeg': ['.jpg', '.jpeg', '.png'],
         'image/heic': ['.heic', '.heif'],
         'text/csv': ['.csv'],
-        'text/plain': ['.txt']
+        'text/plain': ['.txt'],
+        'audio/*': AUDIO_EXTENSIONS
     }
 };
 
@@ -564,7 +572,7 @@ const initFileHandler = (scene: Scene, events: Events, dropTarget: HTMLElement) 
             const known = [
                 '.vlp', '.ssproj', '.ply', '.splat', '.sog', '.webp', 'images.txt', '.json', '.ksplat', '.spz', '.npz', '.gsv',
                 '.zip', '.csv', '.mp4', '.mov', '.webm', '.mkv', '.jpg', '.jpeg', '.png',
-                '.las', '.laz', '.pcd', '.xyz', '.pts', '.vox'
+                '.las', '.laz', '.pcd', '.xyz', '.pts', '.vox', ...AUDIO_EXTENSIONS
             ];
             for (let i = 0; i < filenames.length; i++) {
                 const filename = filenames[i].toLowerCase();
@@ -658,6 +666,16 @@ const initFileHandler = (scene: Scene, events: Events, dropTarget: HTMLElement) 
                             op?.markAwaiting(i18n.t('training.awaiting-poses'));
                         }
                     }
+                } else if (isAudioFile(filename)) {
+                    // an audio file: an audio node, played with the timeline
+                    const contents = files[i].contents ?? await (await fetch(files[i].url)).blob();
+                    events.fire('startSpinner');
+                    try {
+                        const op = await events.invoke('audio.import', contents, files[i].filename);
+                        if (!op) await showLoadError(i18n.t('audio.cannot-decode'), files[i].filename);
+                    } finally {
+                        events.fire('stopSpinner');
+                    }
                 } else if (filename.endsWith('.vox')) {
                     // a voxel model onto the voxel element
                     const contents = files[i].contents ?? await (await fetch(files[i].url)).blob();
@@ -692,7 +710,7 @@ const initFileHandler = (scene: Scene, events: Events, dropTarget: HTMLElement) 
         fileSelector = document.createElement('input');
         fileSelector.setAttribute('id', 'file-selector');
         fileSelector.setAttribute('type', 'file');
-        fileSelector.setAttribute('accept', '.ply,.splat,meta.json,.json,.webp,.vlp,.ssproj,.sog,.lcc,.lcc2,.bin,.txt,.ksplat,.spz,.npz,.gsv,.zip,.csv,.mp4,.mov,.webm,.mkv,.jpg,.jpeg,.png,.heic,.heif,.las,.laz,.pcd,.xyz,.pts,.vox');
+        fileSelector.setAttribute('accept', `.ply,.splat,meta.json,.json,.webp,.vlp,.ssproj,.sog,.lcc,.lcc2,.bin,.txt,.ksplat,.spz,.npz,.gsv,.zip,.csv,.mp4,.mov,.webm,.mkv,.jpg,.jpeg,.png,.heic,.heif,.las,.laz,.pcd,.xyz,.pts,.vox,${AUDIO_EXTENSIONS.join(',')}`);
         fileSelector.setAttribute('multiple', 'true');
 
         fileSelector.onchange = () => {
@@ -762,6 +780,7 @@ const initFileHandler = (scene: Scene, events: Events, dropTarget: HTMLElement) 
                         filePickerTypes.gsv,
                         filePickerTypes.pointCloud,
                         filePickerTypes.vox,
+                        filePickerTypes.audio,
                         filePickerTypes.dataset,
                         filePickerTypes.indexTxt
                     ]
