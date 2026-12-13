@@ -899,15 +899,26 @@ class MotionSorter {
     private waiting = false;
     private onSorted: (t: number) => void;
 
+    /** Resolves when the first order is in: until then the instance draws nothing. */
+    readonly firstSort: Promise<void>;
+    private sortedOnce: () => void;
+
     /**
      * @param sorter - the engine's GSplatSorter of the splat's instance.
-     * @param model - the model; its arrays are copied to the worker.
+     * @param model - the model. Its arrays are copied and the copies
+     * transferred, so the worker holds them and the main thread does not
+     * hold them twice; a structured clone of a model of millions of rows
+     * is a second full copy in the message itself, and past a few GB
+     * fails ("Data cannot be cloned, out of memory").
      * @param onSorted - called when an order is in, with the time it was
      * sorted at: that order draws next, and only at that time is it right.
      */
     constructor(sorter: any, model: MotionSortModel, onSorted: (t: number) => void) {
         this.sorter = sorter;
         this.onSorted = onSorted;
+        this.firstSort = new Promise((resolve) => {
+            this.sortedOnce = resolve;
+        });
 
         const url = URL.createObjectURL(new Blob([`(${motionSortWorker.toString()})()`], { type: 'text/javascript' }));
         this.worker = new Worker(url);
@@ -918,7 +929,18 @@ class MotionSorter {
         this.helper.postMessage({ serve: channel.port2 }, [channel.port2]);
         // WebGL2 uploads an order as the whole texture, so every order has
         // to be as large as the one the engine made
-        this.worker.postMessage({ model, orderBytes: sorter.orderData.byteLength, helper: channel.port1 }, [channel.port1]);
+        const copy: MotionSortModel = {
+            centers: model.centers.slice(),
+            velocityTime: model.velocityTime.slice(),
+            falloff: model.falloff.slice(),
+            layout: model.layout ? {
+                ...model.layout,
+                blocks: model.layout.blocks.map(b => ({ ...b, rows: b.rows.slice() }))
+            } : null
+        };
+        const transfer: (ArrayBufferLike | MessagePort)[] = [channel.port1, copy.centers.buffer, copy.velocityTime.buffer, copy.falloff.buffer];
+        copy.layout?.blocks.forEach(b => transfer.push(b.rows.buffer));
+        this.worker.postMessage({ model: copy, orderBytes: sorter.orderData.byteLength, helper: channel.port1 }, transfer as any[]);
 
         // the engine's worker goes; the sorter keeps talking to `worker`
         sorter.worker.terminate();
@@ -1016,6 +1038,7 @@ class MotionSorter {
                 this.worker.postMessage({ buffer: last }, [last]);
             }
             this.onSorted(data.t);
+            this.sortedOnce();
             motionSort.count(data.exact !== false, data.sortTime);
         }
 
