@@ -9,6 +9,19 @@ months finds out why before they change it.
 
 ---
 
+## Points node: shape, size, and no clipping by default
+
+A depth pixel used to become a thin disc facing the recording camera
+(depth along the ray 0.15 of a pixel footprint), which looks like a card
+from the side. `shape` now runs from that disc (0) to a round gaussian (1),
+default 0.5, and `size` multiplies every gaussian, fused clouds included
+(there once, when the cloud is built). `near` and `far` are a clip in
+metres from the recording camera and 0 now means no limit, which is the
+default: a recording shows all it holds until you cut it. The panel shows
+the depth range of the frame, so a cut can be set inside it.
+
+---
+
 ## Packed RGB-D video, and telling it from camera footage
 
 An mp4 or webm with colour and depth in one frame is read with WebCodecs

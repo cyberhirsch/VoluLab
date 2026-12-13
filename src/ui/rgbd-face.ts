@@ -157,8 +157,10 @@ const buildRgbdPointsFace = (events: Events, op: RgbdPointsOp): HTMLElement => {
 
     ui.choice(t('mode'), 'mode', [{ value: 'frames', label: t('mode-frames') }, { value: 'fused', label: t('mode-fused') }]);
     ui.number(t('stride'), 'stride', 1, t('stride-tip'));
-    ui.number(t('near'), 'near', 0.05);
-    ui.number(t('far'), 'far', 0.1);
+    ui.number(t('near'), 'near', 0.05, t('clip-tip'));
+    ui.number(t('far'), 'far', 0.1, t('clip-tip'));
+    if (s.mode === 'frames') ui.number(t('shape'), 'shape', 0.1, t('shape-tip'));
+    ui.number(t('size'), 'size', 0.1, t('size-tip'));
     ui.number(t('edge'), 'edge', 0.01, t('edge-tip'));
     if (info?.hasConfidence) ui.number(t('confidence'), 'confidence', 1, t('confidence-tip'));
     if (info?.hasPoses) ui.choice(t('use-poses'), 'usePoses', [{ value: true, label: t('yes') }, { value: false, label: t('no') }]);

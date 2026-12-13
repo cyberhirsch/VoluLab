@@ -105,6 +105,11 @@ const backproject = (frame: RgbdFrame, intrinsics: RgbdIntrinsics, settings: Rgb
     const k = intrinsicsAt(intrinsics, width, height);
     const stride = Math.max(1, Math.round(settings.stride));
     const near = settings.near, far = settings.far, edge = settings.edge;
+    // 0 on either side: no limit there
+    const outside = (d: number) => (near > 0 && d < near) || (far > 0 && d > far);
+    const size = settings.size ?? 1;
+    // along the view ray: from a thin disc (0) to as deep as it is wide (1)
+    const radial = RADIAL + (LATERAL - RADIAL) * (settings.shape ?? 0);
     const minConfidence = settings.confidence;
     const pose = settings.usePoses ? frame.pose : null;
     // minDepth / maxDepth: the depth the frame holds, before near and far,
@@ -128,7 +133,7 @@ const backproject = (frame: RgbdFrame, intrinsics: RgbdIntrinsics, settings: Rgb
                 if (d < stats.minDepth) stats.minDepth = d;
                 if (d > stats.maxDepth) stats.maxDepth = d;
             }
-            if (!(d > 0) || d < near || d > far) {
+            if (!(d > 0) || outside(d)) {
                 if (d > 0) stats.clipped++;
                 continue;
             }
@@ -165,7 +170,8 @@ const backproject = (frame: RgbdFrame, intrinsics: RgbdIntrinsics, settings: Rgb
             const ci = (Math.min(colorHeight - 1, Math.floor((v + 0.5) * csy)) * colorWidth + Math.min(colorWidth - 1, Math.floor((u + 0.5) * csx))) * 4;
             const r = color[ci] / 255, g = color[ci + 1] / 255, b = color[ci + 2] / 255;
 
-            const footprint = d * ifx * stride;
+            // a fused cloud takes `size` when it is built (VoxelFuser.build)
+            const footprint = d * ifx * stride * (isotropic ? 1 : size);
             const lateral = footprint * LATERAL;
             if (isotropic) {
                 out.push(x, y, z, r, g, b, lateral, lateral, lateral, 1, 0, 0, 0);
@@ -182,7 +188,7 @@ const backproject = (frame: RgbdFrame, intrinsics: RgbdIntrinsics, settings: Rgb
                 const ox = pw * qx + px * qw - pz * qy;
                 const oy = pw * qy + py * qw + pz * qx;
                 const oz = pz * qw + px * qy - py * qx;
-                out.push(x, y, z, r, g, b, lateral, lateral, footprint * RADIAL, ow, ox, oy, oz);
+                out.push(x, y, z, r, g, b, lateral, lateral, footprint * radial, ow, ox, oy, oz);
             }
             stats.kept++;
         }
@@ -239,15 +245,15 @@ class VoxelFuser {
         }
     }
 
-    /** the fused cloud: round gaussians, at least half a voxel across */
-    build(): PointBuffer {
+    /** the fused cloud: round gaussians, at least half a voxel across, times `size` */
+    build(size = 1): PointBuffer {
         const s = this.sum;
         const out = new PointBuffer();
         out.reserve(s.count);
         const min = this.size * 0.5;
         for (let i = 0; i < s.count; i++) {
             const n = this.counts[i];
-            const sigma = Math.max(min, s.scale[i * 3]);
+            const sigma = Math.max(min, s.scale[i * 3]) * size;
             out.push(
                 s.position[i * 3] / n, s.position[i * 3 + 1] / n, s.position[i * 3 + 2] / n,
                 s.color[i * 3] / n, s.color[i * 3 + 1] / n, s.color[i * 3 + 2] / n,

@@ -125,7 +125,7 @@ class RgbdFrameSource implements FrameSource {
     /** the fused cloud of every n-th frame, worked out once per setting */
     async fusedPoints() {
         const s = this.settings;
-        const key = JSON.stringify([this.epoch, s.stride, s.near, s.far, s.edge, s.confidence, s.voxel, s.every, s.usePoses]);
+        const key = JSON.stringify([this.epoch, s.stride, s.near, s.far, s.shape, s.size, s.edge, s.confidence, s.voxel, s.every, s.usePoses]);
         if (this.fused?.key === key) return this.fused.points;
         const t0 = performance.now();
         const fuser = new VoxelFuser(s.voxel);
@@ -141,7 +141,7 @@ class RgbdFrameSource implements FrameSource {
             fuser.add(points);
         }
         this.progress = null;
-        const points = fuser.build();
+        const points = fuser.build(s.size);
         this.stats = { decodeMs: performance.now() - t0, buildMs: 0, gaussians: points.count, edges: 0, minDepth: 0, maxDepth: 0 };
         this.fused = { key, points };
         return points;

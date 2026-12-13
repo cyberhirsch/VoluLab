@@ -72,9 +72,13 @@ type RgbdSettings = {
     mode: RgbdMode;
     /** take every stride-th pixel in x and y */
     stride: number;
-    /** clip, metres */
+    /** clip, metres from the recording camera; 0 = no limit on that side */
     near: number;
     far: number;
+    /** 0: flat discs facing the recording camera, 1: round gaussians */
+    shape: number;
+    /** a factor on every gaussian's size */
+    size: number;
     /** drop a pixel whose depth jumps by more than this fraction to a neighbour; 0 = off */
     edge: number;
     /** keep pixels at or above this confidence (Record3D 0..2) */
@@ -99,8 +103,10 @@ type RgbdSettings = {
 const defaultRgbdSettings = (): RgbdSettings => ({
     mode: 'frames',
     stride: 2,
-    near: 0.1,
-    far: 10,
+    near: 0,
+    far: 0,
+    shape: 0.5,
+    size: 1,
     edge: 0.05,
     confidence: 1,
     voxel: 0.01,
@@ -126,7 +132,9 @@ const rgbdSettingsFrom = (given: any, base: RgbdSettings = defaultRgbdSettings()
     mode: given?.mode === 'fused' || given?.mode === 'frames' ? given.mode : base.mode,
     stride: Math.round(finite(given?.stride, base.stride, 1, 16)),
     near: finite(given?.near, base.near, 0, 1000),
-    far: finite(given?.far, base.far, 0.01, 1000),
+    far: finite(given?.far, base.far, 0, 1000),
+    shape: finite(given?.shape, base.shape, 0, 1),
+    size: finite(given?.size, base.size, 0.05, 20),
     edge: finite(given?.edge, base.edge, 0, 1),
     confidence: Math.round(finite(given?.confidence, base.confidence, 0, 2)),
     voxel: finite(given?.voxel, base.voxel, 0.001, 10),
