@@ -988,6 +988,7 @@
     "rgbd.yes": "sí",
     "rgbd.no": "no",
     "rgbd.last": "último fotograma",
+    "rgbd.depth-in-frame": "profundidad en el fotograma",
     "rgbd.gaussians": "gaussianas",
     "rgbd.decode": "decodificar",
     "rgbd.build": "construir",

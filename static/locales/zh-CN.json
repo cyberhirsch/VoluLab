@@ -988,6 +988,7 @@
     "rgbd.yes": "是",
     "rgbd.no": "否",
     "rgbd.last": "上一帧",
+    "rgbd.depth-in-frame": "帧内深度",
     "rgbd.gaussians": "高斯",
     "rgbd.decode": "解码",
     "rgbd.build": "构建",

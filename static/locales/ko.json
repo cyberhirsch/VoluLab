@@ -988,6 +988,7 @@
     "rgbd.yes": "예",
     "rgbd.no": "아니요",
     "rgbd.last": "마지막 프레임",
+    "rgbd.depth-in-frame": "프레임 깊이",
     "rgbd.gaussians": "가우시안",
     "rgbd.decode": "디코딩",
     "rgbd.build": "구성",

@@ -988,6 +988,7 @@
     "rgbd.yes": "はい",
     "rgbd.no": "いいえ",
     "rgbd.last": "最終フレーム",
+    "rgbd.depth-in-frame": "フレーム内の深度",
     "rgbd.gaussians": "ガウシアン",
     "rgbd.decode": "デコード",
     "rgbd.build": "構築",

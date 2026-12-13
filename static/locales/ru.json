@@ -988,6 +988,7 @@
     "rgbd.yes": "да",
     "rgbd.no": "нет",
     "rgbd.last": "последний кадр",
+    "rgbd.depth-in-frame": "глубина в кадре",
     "rgbd.gaussians": "гауссианы",
     "rgbd.decode": "декодирование",
     "rgbd.build": "построение",

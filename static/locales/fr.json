@@ -988,6 +988,7 @@
     "rgbd.yes": "oui",
     "rgbd.no": "non",
     "rgbd.last": "dernière image",
+    "rgbd.depth-in-frame": "profondeur dans l'image",
     "rgbd.gaussians": "gaussiennes",
     "rgbd.decode": "décodage",
     "rgbd.build": "construction",

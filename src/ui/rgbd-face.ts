@@ -150,6 +150,10 @@ const buildRgbdPointsFace = (events: Events, op: RgbdPointsOp): HTMLElement => {
             `${source.stats.gaussians.toLocaleString()} ${t('gaussians')}, ${Math.round(source.stats.decodeMs)} ms` :
             `${source.stats.gaussians.toLocaleString()} ${t('gaussians')}, ${t('decode')} ${Math.round(source.stats.decodeMs)} ms, ${t('build')} ${Math.round(source.stats.buildMs)} ms`);
     }
+    // the depth the shown frame holds: near and far only cut inside it
+    if (s.mode === 'frames' && source?.stats.maxDepth > 0) {
+        ui.stat(t('depth-in-frame'), `${source.stats.minDepth.toFixed(2)} - ${source.stats.maxDepth.toFixed(2)} m`);
+    }
 
     ui.choice(t('mode'), 'mode', [{ value: 'frames', label: t('mode-frames') }, { value: 'fused', label: t('mode-fused') }]);
     ui.number(t('stride'), 'stride', 1, t('stride-tip'));

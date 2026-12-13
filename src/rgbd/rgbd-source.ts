@@ -39,7 +39,7 @@ class RgbdFrameSource implements FrameSource {
     name: string;
 
     /** decode and conversion times of the last frame, ms, and what it kept */
-    stats = { decodeMs: 0, buildMs: 0, gaussians: 0, edges: 0 };
+    stats = { decodeMs: 0, buildMs: 0, gaussians: 0, edges: 0, minDepth: 0, maxDepth: 0 };
     /** fused mode: how far the fuse is, 0..1, while it runs */
     progress: number | null = null;
 
@@ -111,7 +111,14 @@ class RgbdFrameSource implements FrameSource {
         if (index + 1 < this.reader.info.frameCount) this.readFrame(index + 1).catch((): void => undefined);
         const points = new PointBuffer();
         const result = backproject(frame, this.reader.info.intrinsics, this.settings, points);
-        this.stats = { decodeMs: t1 - t0, buildMs: performance.now() - t1, gaussians: points.count, edges: result.edges };
+        this.stats = {
+            decodeMs: t1 - t0,
+            buildMs: performance.now() - t1,
+            gaussians: points.count,
+            edges: result.edges,
+            minDepth: Number.isFinite(result.minDepth) ? result.minDepth : 0,
+            maxDepth: result.maxDepth
+        };
         return points;
     }
 
@@ -135,7 +142,7 @@ class RgbdFrameSource implements FrameSource {
         }
         this.progress = null;
         const points = fuser.build();
-        this.stats = { decodeMs: performance.now() - t0, buildMs: 0, gaussians: points.count, edges: 0 };
+        this.stats = { decodeMs: performance.now() - t0, buildMs: 0, gaussians: points.count, edges: 0, minDepth: 0, maxDepth: 0 };
         this.fused = { key, points };
         return points;
     }

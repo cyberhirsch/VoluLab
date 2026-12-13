@@ -988,6 +988,7 @@
     "rgbd.yes": "yes",
     "rgbd.no": "no",
     "rgbd.last": "last frame",
+    "rgbd.depth-in-frame": "depth in frame",
     "rgbd.gaussians": "gaussians",
     "rgbd.decode": "decode",
     "rgbd.build": "build",
