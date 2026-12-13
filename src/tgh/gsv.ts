@@ -5,7 +5,7 @@ import { TghModel } from './tgh-model';
 import { version } from '../../package.json';
 import type { GsvAudio } from '../audio/gsv-audio';
 import { BlobReadSource } from '../io';
-import { storedZip, ZipEntry } from '../io/write/stored-zip';
+import { storedZipBlob, ZipEntry } from '../io/write/stored-zip';
 
 /**
  * GSV (Gaussian Splat Video): writing a TGH model out and reading it back,
@@ -206,7 +206,7 @@ type WriteOptions = {
 };
 
 /** A TGH model as a GSV file. */
-const writeGsv = async (model: TghModel, timeline: GsvTimeline, options: WriteOptions = {}): Promise<Uint8Array> => {
+const writeGsv = async (model: TghModel, timeline: GsvTimeline, options: WriteOptions = {}): Promise<Blob> => {
     requireLittleEndian();
     const encoding = options.encoding ?? 'f32';
     if (encoding === 'webp' && !options.device) {
@@ -460,7 +460,9 @@ const writeGsv = async (model: TghModel, timeline: GsvTimeline, options: WriteOp
     // central directory arrives
     files.unshift({ name: 'meta.json', data: new TextEncoder().encode(JSON.stringify(meta)) });
     files.push(...(options.audio?.files ?? []));
-    return storedZip(files);
+    // zip64 only for lossless pages; a compact file stays under 4 GiB so a
+    // web player needs only the plain zip structures (format-gsv.md, 3)
+    return storedZipBlob(files.map(f => ({ name: f.name, data: new Blob([f.data as BlobPart]) })), undefined, { zip64: encoding === 'f32' });
 };
 
 const readEntry = async (fs: ZipReadFileSystem, name: string) => {

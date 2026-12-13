@@ -12,6 +12,12 @@
  *
  * Stored, because what goes in - jpegs, WebP, float buffers - gains little
  * from deflate, and a stored entry can be read in place.
+ *
+ * zip64 only where it is allowed and needed: storedZipBlob takes
+ * `zip64: true` for archives that may use it (a GSV with lossless pages,
+ * format-gsv.md section 3) and then marks only the sizes, offsets and
+ * counts that do not fit 32 or 16 bits. Without it, an archive past those
+ * limits is refused, as before.
  */
 
 // crc32, because a zip entry has to carry one and the headers are ours
@@ -144,14 +150,15 @@ const storedZip = (files: ZipEntry[]): Uint8Array => {
     return bytes;
 };
 
-/** a little-endian record of 32- and 16-bit fields, then raw bytes */
-const record = (fields: [number, 2 | 4][], tail?: Uint8Array) => {
+/** a little-endian record of 64-, 32- and 16-bit fields, then raw bytes */
+const record = (fields: [number, 2 | 4 | 8][], tail?: Uint8Array) => {
     const size = fields.reduce((sum, [, n]) => sum + n, 0);
     const bytes = new Uint8Array(size + (tail?.length ?? 0));
     const view = new DataView(bytes.buffer);
     let at = 0;
     for (const [value, n] of fields) {
-        if (n === 4) view.setUint32(at, value, true);
+        if (n === 8) view.setBigUint64(at, BigInt(value), true);
+        else if (n === 4) view.setUint32(at, value, true);
         else view.setUint16(at, value, true);
         at += n;
     }
@@ -159,26 +166,92 @@ const record = (fields: [number, 2 | 4][], tail?: Uint8Array) => {
     return bytes;
 };
 
-/** The local header of a stored entry, as storedZip writes it. */
-const localHeader = (name: Uint8Array, crc: number, size: number) => record([
-    [0x04034b50, 4], [20, 2], [0, 2], [0, 2], [0, 2], [0x21, 2],
-    [crc, 4], [size, 4], [size, 4], [name.length, 2], [0, 2]
-], name);
+// the largest values the plain structures hold; a field at its maximum
+// says "see the zip64 record"
+const MAX32 = 0xffffffff;
+const MAX16 = 0xffff;
 
-/** The central directory record of a stored entry at `offset`. */
-const centralHeader = (name: Uint8Array, crc: number, size: number, offset: number) => record([
-    [0x02014b50, 4], [20, 2], [20, 2], [0, 2], [0, 2], [0, 2], [0x21, 2],
-    [crc, 4], [size, 4], [size, 4], [name.length, 2], [0, 2], [0, 2], [0, 2], [0, 2], [0, 4], [offset, 4]
-], name);
-
-/** The end of central directory record. */
-const endRecord = (count: number, centralSize: number, centralOffset: number) => record([
-    [0x06054b50, 4], [0, 2], [0, 2], [count, 2], [count, 2], [centralSize, 4], [centralOffset, 4], [0, 2]
+/** The zip64 extended information extra field, holding `values` (8 bytes each). */
+const zip64Extra = (values: number[]) => record([
+    [0x0001, 2], [values.length * 8, 2], ...values.map(v => [v, 8] as [number, 8])
 ]);
+
+const concat = (a: Uint8Array, b: Uint8Array) => {
+    const out = new Uint8Array(a.length + b.length);
+    out.set(a, 0);
+    out.set(b, a.length);
+    return out;
+};
+
+/**
+ * The local header of a stored entry, as storedZip writes it. A size past
+ * 32 bits (allowed only with zip64) goes into the zip64 extra field.
+ */
+const localHeader = (name: Uint8Array, crc: number, size: number) => {
+    const big = size >= MAX32;
+    const extra = big ? zip64Extra([size, size]) : new Uint8Array(0);
+    const sized = big ? MAX32 : size;
+    return record([
+        [0x04034b50, 4], [big ? 45 : 20, 2], [0, 2], [0, 2], [0, 2], [0x21, 2],
+        [crc, 4], [sized, 4], [sized, 4], [name.length, 2], [extra.length, 2]
+    ], concat(name, extra));
+};
+
+/**
+ * The central directory record of a stored entry at `offset`. A size or
+ * offset past 32 bits goes into the zip64 extra field, in the order the
+ * format gives: uncompressed size, compressed size, offset.
+ */
+const centralHeader = (name: Uint8Array, crc: number, size: number, offset: number) => {
+    const bigSize = size >= MAX32;
+    const bigOffset = offset >= MAX32;
+    const values = [...(bigSize ? [size, size] : []), ...(bigOffset ? [offset] : [])];
+    const extra = values.length ? zip64Extra(values) : new Uint8Array(0);
+    const version = values.length ? 45 : 20;
+    return record([
+        [0x02014b50, 4], [version, 2], [version, 2], [0, 2], [0, 2], [0, 2], [0x21, 2],
+        [crc, 4], [bigSize ? MAX32 : size, 4], [bigSize ? MAX32 : size, 4], [name.length, 2], [extra.length, 2],
+        [0, 2], [0, 2], [0, 2], [0, 4], [bigOffset ? MAX32 : offset, 4]
+    ], concat(name, extra));
+};
+
+/** Whether an archive's end needs the zip64 records. */
+const needsZip64End = (count: number, centralSize: number, centralOffset: number) => {
+    return count >= MAX16 || centralSize >= MAX32 || centralOffset >= MAX32;
+};
+
+/**
+ * The end of central directory record - preceded, when the count, size or
+ * offset do not fit, by the zip64 end record and its locator, which sit
+ * right after the central directory.
+ */
+const endRecord = (count: number, centralSize: number, centralOffset: number) => {
+    if (!needsZip64End(count, centralSize, centralOffset)) {
+        return record([
+            [0x06054b50, 4], [0, 2], [0, 2], [count, 2], [count, 2], [centralSize, 4], [centralOffset, 4], [0, 2]
+        ]);
+    }
+    const zip64EndAt = centralOffset + centralSize;
+    const zip64End = record([
+        [0x06064b50, 4], [44, 8], [45, 2], [45, 2], [0, 4], [0, 4],
+        [count, 8], [count, 8], [centralSize, 8], [centralOffset, 8]
+    ]);
+    const locator = record([[0x07064b50, 4], [0, 4], [zip64EndAt, 8], [1, 4]]);
+    const plain = record([
+        [0x06054b50, 4], [0, 2], [0, 2], [Math.min(count, MAX16), 2], [Math.min(count, MAX16), 2],
+        [Math.min(centralSize, MAX32), 4], [Math.min(centralOffset, MAX32), 4], [0, 2]
+    ]);
+    return concat(concat(zip64End, locator), plain);
+};
 
 type BlobZipEntry = {
     name: string;
     data: Blob;
+};
+
+type ZipOptions = {
+    /** the archive may use zip64 where the plain structures cannot hold a value */
+    zip64?: boolean;
 };
 
 /**
@@ -190,7 +263,7 @@ type BlobZipEntry = {
  * Each entry is read once, as a stream, for its checksum - so every
  * local header is still complete and no data descriptor is needed.
  */
-const storedZipBlob = async (files: BlobZipEntry[], signal?: AbortSignal): Promise<Blob> => {
+const storedZipBlob = async (files: BlobZipEntry[], signal?: AbortSignal, options: ZipOptions = {}): Promise<Blob> => {
     const encoder = new TextEncoder();
     const parts: BlobPart[] = [];
     const central: Uint8Array<ArrayBuffer>[] = [];
@@ -208,15 +281,16 @@ const storedZipBlob = async (files: BlobZipEntry[], signal?: AbortSignal): Promi
 
     const centralOffset = size;
     const centralSize = central.reduce((sum, c) => sum + c.length, 0);
-    size += centralSize + 22;
+    const end = endRecord(files.length, centralSize, centralOffset);
+    size += centralSize + end.length;
 
-    // no zip64: past these, the offsets and counts no longer fit
-    if (size > 0xffffffff || files.length >= 0xffff) {
+    // without zip64, past these the offsets and counts no longer fit
+    if (!options.zip64 && (size > MAX32 || files.length >= MAX16)) {
         throw new Error('archive too large: more than 4 GB or 65535 entries');
     }
 
-    parts.push(...central, endRecord(files.length, centralSize, centralOffset));
+    parts.push(...central, end);
     return new Blob(parts, { type: 'application/zip' });
 };
 
-export { centralHeader, crc32, endRecord, localHeader, storedZip, storedZipBlob, type BlobZipEntry, type ZipEntry };
+export { centralHeader, crc32, endRecord, localHeader, storedZip, storedZipBlob, type BlobZipEntry, type ZipEntry, type ZipOptions };

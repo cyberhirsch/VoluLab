@@ -9,6 +9,20 @@ months finds out why before they change it.
 
 ---
 
+## zip64 for lossless GSV files
+
+GSV draft 0.3 allows zip64 in files with `f32` pages and forbids it in
+all-`webp` ones (format-gsv.md, section 3). `storedZipBlob` takes
+`zip64: true` and then marks only what overflows: an entry size or offset
+past 32 bits goes into the zip64 extra field (local and central header),
+and an entry count of 65,535 or more, or a central directory past 4 GiB,
+adds the zip64 end record and its locator before the plain end record.
+Everything else stays plain, so a small f32 file is byte for byte what it
+was. The GSV writer now builds a Blob instead of one Uint8Array, since a
+single array that size is not something a browser reliably allocates.
+Checked with Python's zipfile: 70,000 entries, and a 4.1 GiB entry with a
+second entry behind it at a 4.1 GiB offset, CRCs intact.
+
 ## Size node
 
 A look node that changes the extent of each gaussian and leaves its

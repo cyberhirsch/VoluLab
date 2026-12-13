@@ -478,16 +478,16 @@ const initFileHandler = (scene: Scene, events: Events, dropTarget: HTMLElement) 
             const tracks = (events.invoke('audio.list') ?? []) as SceneAudio[];
             const toFile = splat ? new Mat4().copy(splat.entity.getWorldTransform()).invert() : null;
             const audio = tracks.length ? await writeGsvAudio(tracks, { followed: splat, toFile }) : null;
-            const bytes = await writeGsv(source.model, {
+            const blob = await writeGsv(source.model, {
                 frames: source.frameCount,
                 fps: events.invoke('timeline.frameRate') ?? source.model.meta.fps,
                 zUp: source.model.meta.zUp
             }, { encoding, device, mortonOrder, staticSet, audio, colour: debug ? bakeDebugColor(splat) : undefined });
             if (writable) {
-                await writable.write(bytes as BlobPart);
+                await writable.write(blob);
                 await writable.close();
             } else {
-                const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'application/octet-stream' }));
+                const url = URL.createObjectURL(blob);
                 const a = document.createElement('a');
                 a.href = url;
                 a.download = filename;
