@@ -1,3 +1,5 @@
+import { Mat4, Quat, Vec3 } from 'playcanvas';
+
 import { SceneAudio } from './scene-audio';
 import { ElementType } from '../element';
 import { Events } from '../events';
@@ -23,7 +25,10 @@ import { Scene } from '../scene';
  * Only plain forward playback at 1x sounds. The timeline has no other kind
  * today; scrubbing is silent, and so is stepping frame by frame.
  *
- * Every track plays as plain channels for now, whatever its kind.
+ * Point sources go through an HRTF panner placed in the scene, and
+ * ambisonic tracks through a first-order virtual-speaker decoder, each
+ * speaker an HRTF panner around the listener; the listener is the viewport
+ * camera. Both follow the object a track is wired to (scene-audio.ts).
  */
 
 // seconds between asking a source to start and it starting: enough for the
@@ -47,7 +52,31 @@ type TrackNodes = {
     kind: string;
     input: AudioNode;
     gain: GainNode;
+    panner: PannerNode | null;
+    /** the decoder's virtual speakers, for an ambisonic track */
+    speakers: PannerNode[];
     all: AudioNode[];
+};
+
+// first-order decoder: the eight corners of a cube around the listener
+const SPEAKERS = [-1, 1].flatMap(x => [-1, 1].flatMap(y => [-1, 1].map(z => new Vec3(x, y, z).normalize())));
+
+// max-rE weighting of the first order for a regular layout, SN3D: each
+// speaker gets W + sqrt(3) (d . [X Y Z]), over sqrt(N) to keep the level
+const RE = Math.sqrt(3);
+const NORM = 1 / Math.sqrt(SPEAKERS.length);
+
+const pos = new Vec3();
+const dir = new Vec3();
+const fwd = new Vec3();
+const up = new Vec3();
+const rot = new Quat();
+const mat = new Mat4();
+
+const setParam = (param: AudioParam | undefined, value: number, ctx: BaseAudioContext) => {
+    if (!param) return;
+    // a short glide: an instant jump of a panner's position clicks
+    param.setTargetAtTime(value, ctx.currentTime, 0.015);
 };
 
 class AudioEngine {
@@ -153,7 +182,7 @@ class AudioEngine {
 
     private trackNodes(track: SceneAudio): TrackNodes {
         const ctx = this.ctx;
-        const kind = 'plain';
+        const kind = track.settings.kind === 'ambisonic' && track.channels >= 4 ? 'ambisonic' : track.settings.kind;
         let nodes = this.nodes.get(track);
         if (nodes && nodes.kind === kind) return nodes;
         if (nodes) this.dropNodes(track);
@@ -161,9 +190,40 @@ class AudioEngine {
         const gain = ctx.createGain();
         gain.connect(this.master);
         const all: AudioNode[] = [gain];
-        const input: AudioNode = gain;
+        let input: AudioNode = gain;
+        let panner: PannerNode | null = null;
+        const speakers: PannerNode[] = [];
 
-        nodes = { kind, input, gain, all };
+        if (kind === 'point') {
+            panner = new PannerNode(ctx, { panningModel: 'HRTF', distanceModel: 'inverse' });
+            panner.connect(gain);
+            all.push(panner);
+            input = panner;
+        } else if (kind === 'ambisonic') {
+            // ACN order: W Y Z X. Higher orders keep their first four channels,
+            // which are the first order exactly.
+            const split = new ChannelSplitterNode(ctx, { numberOfOutputs: Math.min(16, Math.max(4, track.channels)) });
+            all.push(split);
+            input = split;
+            SPEAKERS.forEach((d) => {
+                const sum = new GainNode(ctx, { channelCount: 1, channelCountMode: 'explicit', channelInterpretation: 'discrete' });
+                const coefficients = [1, RE * d.y, RE * d.z, RE * d.x];
+                coefficients.forEach((c, acn) => {
+                    const g = new GainNode(ctx, { gain: c * NORM, channelCount: 1, channelCountMode: 'explicit' });
+                    split.connect(g, acn);
+                    g.connect(sum);
+                    all.push(g);
+                });
+                // at a distance of 1 from the listener, where 'inverse' does not attenuate
+                const speaker = new PannerNode(ctx, { panningModel: 'HRTF', distanceModel: 'inverse', refDistance: 1, rolloffFactor: 0 });
+                sum.connect(speaker);
+                speaker.connect(gain);
+                all.push(sum, speaker);
+                speakers.push(speaker);
+            });
+        }
+
+        nodes = { kind, input, gain, panner, speakers, all };
         this.nodes.set(track, nodes);
         this.applyGains();
         return nodes;
@@ -265,7 +325,7 @@ class AudioEngine {
         }
     }
 
-    // --- every update: the next pass
+    // --- every update: the next pass, the listener and the sources
 
     update() {
         const ctx = this.ctx;
@@ -284,6 +344,67 @@ class AudioEngine {
             }
         }
 
+        if (this.nodes.size) this.place();
+    }
+
+    /** the listener where the viewport camera is, the sources where they are in the scene */
+    private place() {
+        const ctx = this.ctx;
+        const camera = (this.scene.camera as any)?.mainCamera;
+        const listener = ctx.listener;
+        if (camera) {
+            const m = camera.getWorldTransform() as Mat4;
+            m.getTranslation(pos);
+            // a camera looks down its -z
+            m.getZ(fwd).mulScalar(-1).normalize();
+            m.getY(up).normalize();
+            if (listener.positionX) {
+                setParam(listener.positionX, pos.x, ctx);
+                setParam(listener.positionY, pos.y, ctx);
+                setParam(listener.positionZ, pos.z, ctx);
+                setParam(listener.forwardX, fwd.x, ctx);
+                setParam(listener.forwardY, fwd.y, ctx);
+                setParam(listener.forwardZ, fwd.z, ctx);
+                setParam(listener.upX, up.x, ctx);
+                setParam(listener.upY, up.y, ctx);
+                setParam(listener.upZ, up.z, ctx);
+            } else {
+                listener.setPosition(pos.x, pos.y, pos.z);
+                listener.setOrientation(fwd.x, fwd.y, fwd.z, up.x, up.y, up.z);
+            }
+        }
+        const listenerPos = pos.clone();
+
+        const time = this.sceneTime() ?? (this.events.invoke('timeline.frame') as number) / this.frameRate;
+        this.nodes.forEach((n, track) => {
+            const follow = track.followTransform();
+            if (n.panner) {
+                const s = track.settings;
+                n.panner.refDistance = s.refDistance;
+                n.panner.rolloffFactor = s.rolloff;
+                // a keyed path is in scene seconds, as GSV_audio has it
+                track.positionAt(time, dir);
+                if (follow) follow.transformPoint(dir, dir);
+                setParam(n.panner.positionX, dir.x, ctx);
+                setParam(n.panner.positionY, dir.y, ctx);
+                setParam(n.panner.positionZ, dir.z, ctx);
+            }
+            if (n.speakers.length) {
+                // the field turns with what it follows; the camera's turn is the listener's
+                if (follow) {
+                    mat.copy(follow);
+                    rot.setFromMat4(mat);
+                } else {
+                    rot.set(0, 0, 0, 1);
+                }
+                n.speakers.forEach((speaker, i) => {
+                    rot.transformVector(SPEAKERS[i], dir);
+                    setParam(speaker.positionX, listenerPos.x + dir.x, ctx);
+                    setParam(speaker.positionY, listenerPos.y + dir.y, ctx);
+                    setParam(speaker.positionZ, listenerPos.z + dir.z, ctx);
+                });
+            }
+        });
     }
 
     trackRemoved(track: SceneAudio) {

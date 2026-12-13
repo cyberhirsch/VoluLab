@@ -118,6 +118,30 @@ in Opus uses mapping family 2, so a browser writer stores it as WAV or
 FLAC; `path` times are scene seconds; and what the pre-skip and the last
 granule do for a segment's exact length.
 
+### Point sources and ambisonics
+
+A point source plays through a `PannerNode` with HRTF and the inverse
+distance model (its reference distance and rolloff from the node), placed
+every update where its position - or its keyed path at the heard scene
+time - lands in the scene: through the transform of what it follows, an
+object's world transform or a primitive's position and turn (not its size).
+The Web Audio listener is the viewport camera: its position, forward (-z)
+and up. Positions glide over 15 ms, since a jump of a panner clicks.
+
+An ambisonic track goes through a first-order virtual-speaker decoder: the
+eight corners of a cube, each fed W + sqrt(3) (d . [X Y Z]) over sqrt(8)
+(max-rE weights for SN3D) and each an HRTF panner one unit from the
+listener. The speakers turn with what the track follows, and the camera's
+turn is the listener's, so the field stays put in the scene as the view
+turns. Higher orders play their first four channels, which are the first
+order exactly; a proper second- and third-order decode is left out.
+
+Measured with noise through an analyser per ear, camera fixed: a point
+source two units to the camera's right is 7.4 dB louder in the right ear,
+to its left 5.5 dB louder in the left; a first-order plane wave from the
+right 2.9 dB right, from the left 5.5 dB left; the same field following a
+box turned 180 degrees comes from the left.
+
 ---
 
 ## Transform nodes on lights, primitives and camera objects
