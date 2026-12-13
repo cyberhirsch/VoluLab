@@ -8,6 +8,7 @@ import { LOOK_NODES } from './nodes';
 import { nameSplat, partName, StillMovingSplitOp, type StillPart } from './still-moving-split';
 import { EditOp, type SplitBuilt } from '../edit-ops';
 import { Events } from '../events';
+import { unpackKeys } from '../keyframes';
 import { Scene } from '../scene';
 import { Splat } from '../splat';
 
@@ -81,6 +82,7 @@ const registerCleanupLook = (events: Events, scene: Scene) => {
         const op = LOOK_NODES.find(n => n.kind === stored.type)?.restore?.(splat, stored.settings, objects);
         if (!op) return null;
         if (stored.bypassed) op.bypassed = true;
+        if (stored.keys) unpackKeys(op, stored.keys);
         events.fire('edit.add', op);
         return op;
     });

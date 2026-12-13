@@ -26,8 +26,8 @@ import { Scene } from '../scene';
 import { Splat } from '../splat';
 
 type FieldSpec =
-    | { kind: 'slider', label: string, value: number, min: number, max: number, step: number, apply: (v: number) => void, format?: (v: number) => string }
-    | { kind: 'number', label: string, value: number, step: number, neutral: number, apply: (v: number) => void }
+    | { kind: 'slider', label: string, value: number, min: number, max: number, step: number, apply: (v: number) => void, format?: (v: number) => string, param?: string, live?: (v: number, later: EditOp[]) => boolean }
+    | { kind: 'number', label: string, value: number, step: number, neutral: number, apply: (v: number) => void, param?: string }
     | { kind: 'choice', label: string, value: string, options: [string, string][], apply: (v: string) => void }
     | { kind: 'colour', label: string, value: [number, number, number], apply: (v: [number, number, number]) => void }
     | { kind: 'object', label: string, value: Splat | null, exclude: Splat | null, apply: (v: Splat | null) => void }
@@ -37,7 +37,10 @@ type FieldSpec =
 /**
  * A node that lists its settings for the node pane. Labels, option texts
  * and notes are i18n keys; stat values are shown as they are, or as keys
- * when they start with 'node.'.
+ * when they start with 'node.'. A slider or number naming a `param` gets
+ * that keyable parameter's key controls (keyframes.ts); a slider with
+ * `live` shows its value while it is dragged, in place, where the node can
+ * (given what comes after it), and is replayed on release as any is.
  */
 interface FieldNode {
     fields(scene: Scene): FieldSpec[];

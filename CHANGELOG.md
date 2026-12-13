@@ -9,6 +9,61 @@ months finds out why before they change it.
 
 ---
 
+## Size node
+
+A look node that changes the extent of each gaussian and leaves its
+position alone (the transform node scales both together). On the
+selection the select nodes above left, or the whole object, like opacity.
+It works on the three log scales; g is their geometric mean. Rescale
+multiplies all three by a factor (0.05 to 10, a log slider); absolute sets
+g to a size in object units, the axis ratios kept, with the input's median
+g shown as the hint. Then min and max clamps on g (0: off), then stretch:
+0 makes every gaussian round, 1 keeps it, up to 3 exaggerates elongation
+as s_i = g (s_i / g)^stretch, g kept. Factor, size and stretch are
+keyable.
+
+**Why it rewrites the data instead of grading in the shader.** Opacity and
+colour nodes go through the grade palette, a per-gaussian 16 bit index
+into composed grades. Sizes do not compose like affine colour grades (the
+stretch and the clamps are non-linear in log space, and absolute mode
+reads each row's own shape), and a palette path would have needed a new
+texture, a shader stage and a separate bake for every exporter. Instead the
+node rewrites the `scale_*` columns of the splat data and the matching
+`.xyz` half floats of the resource's `transformB` texture, for the rows in
+scope only, and keeps their old scales for undo. Export, measures and later
+nodes read the data and see the new sizes with nothing else to know, which
+was the point. The cost is CPU per update: `expHalf` builds the half
+directly from the log scale (2^x, exponent plus a polynomial) instead of
+Math.exp plus a conversion. Measured on 2M gaussians in the embedded
+browser: about 80 ms per in-place update, about 215 ms per full replay.
+
+**Live drags.** A field slider may now carry `live` (fields.ts): the node
+pane calls it once a frame while dragging and replays on release, as
+before. The size node shows the new value in place when nothing after it
+on the object reads or changes sizes (`SizeOp.leavesSizes`: state,
+selection other than by attribute, colour and transform nodes); otherwise
+the drag only updates the readout. The same check backs `keyableLive`, so
+keyed playback is in place too. Field sliders and numbers may also name a
+`param`, which gives them key controls.
+
+**Projects.** The node is stored with its settings and keys (look nodes
+now store keys; `look.restoreNode` unpacks them). While the objects are
+written its rows get their incoming sizes back (`liftSizeNodes`,
+doc-looks.ts), newest node first, and get the new ones again after, so the
+node applies once on open. One scoped to a selection the project does not
+rebuild (the object's select nodes are not stored) stays baked into the
+PLY and is not stored, and so do the size nodes before it on that object.
+
+**4D.** On a TGH/GSV model playing on the GPU the data holds the spatial
+scales of the gaussians at their temporal centres; velocity, temporal
+centre and falloff live in Splat.motion and are not touched. Not covered:
+the CPU frame path (`gpu` off) swaps in new data per frame, which drops
+the node's effect until the next replay, and a 4D model is stored as its
+source file, so a scoped size node on one without stored select nodes is
+lost on save.
+
+---
+
 ## Transform nodes on lights, primitives and camera objects
 
 The same transform node goes on a light's, a primitive's or a camera

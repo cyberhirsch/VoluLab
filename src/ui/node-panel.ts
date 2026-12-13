@@ -583,7 +583,9 @@ class NodePanel extends Container {
         step: number,
         index: number,
         apply: (v: number) => void,
-        format: (v: number) => string = v => `${v}`
+        format: (v: number) => string = v => `${v}`,
+        key?: { op: EditOp, param: string },
+        live?: (v: number, later: EditOp[]) => boolean
     ) {
         const row = this.row(label);
         const input = document.createElement('input');
@@ -598,8 +600,19 @@ class NodePanel extends Container {
         readout.className = 'nd-value';
         readout.textContent = format(value);
 
+        // shown in place while dragging, once a frame, where the node can
+        let pending = false;
         input.addEventListener('input', () => {
             readout.textContent = format(parseFloat(input.value));
+            if (!live || pending) return;
+            pending = true;
+            requestAnimationFrame(() => {
+                pending = false;
+                const { ops, cursor } = this.events.invoke('edit.history') as { ops: EditOp[], cursor: number };
+                if (ops[index] && index < cursor && !ops[index].bypassed) {
+                    live(parseFloat(input.value), ops.slice(index + 1, cursor).filter(o => !o.bypassed));
+                }
+            });
         });
         // the change goes with the replay, not before it - see EditHistory.refresh
         input.addEventListener('change', () => {
@@ -609,6 +622,7 @@ class NodePanel extends Container {
 
         row.appendChild(input);
         row.appendChild(readout);
+        if (key) this.keyControls(key.op, [key.param], row, label);
         this.body.appendChild(row);
     }
 
@@ -1097,10 +1111,11 @@ class NodePanel extends Container {
         op.fields(scene).forEach((field: FieldSpec) => {
             switch (field.kind) {
                 case 'slider':
-                    this.replaySlider(t(field.label), field.value, field.min, field.max, field.step, index, field.apply, field.format ? v => t(field.format(v)) : undefined);
+                    this.replaySlider(t(field.label), field.value, field.min, field.max, field.step, index, field.apply, field.format ? v => t(field.format(v)) : undefined,
+                        field.param ? { op: op as unknown as EditOp, param: field.param } : undefined, field.live);
                     break;
                 case 'number':
-                    this.replayNumber(t(field.label), field.value, field.step, field.neutral, index, field.apply);
+                    this.replayNumber(t(field.label), field.value, field.step, field.neutral, index, field.apply, field.param ? { op: op as unknown as EditOp, param: field.param } : undefined);
                     break;
                 case 'choice':
                     this.replayChoice(t(field.label), field.options.map(([v, text]) => [v, t(text)] as [string, string]), field.value, index, field.apply);

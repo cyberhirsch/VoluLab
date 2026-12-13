@@ -4,7 +4,7 @@ import { Vec3 } from 'playcanvas';
 import { combineOutputs, placeholderSplat, readMadeRows, restoreCombine, storeCombine, storeMadeRows, type MadeRows } from './doc-combine';
 import { restoreDatasets, storeDatasets } from './doc-datasets';
 import { restoreInspectNode, storeInspectNodes } from './doc-inspect';
-import { storeLookNodes } from './doc-looks';
+import { liftSizeNodes, storeLookNodes } from './doc-looks';
 import { packMotion, storedMotion, unpackMotion } from './doc-motion';
 import { restoreStateNode, storeStateNodes } from './doc-nodes';
 import { restoreColourNodes, restoreTimeNodes, storeColourNodes, storeTimeNodes } from './doc-time';
@@ -590,6 +590,13 @@ const registerDocEvents = (scene: Scene, events: Events) => {
             // put on them is off them until the project is written
             const colourNodes = storeColourNodes(allOps, cursor, splats, stateNodes.map(Boolean), placeOf);
             putBack = colourNodes.putBack;
+            // size nodes, kept as nodes: their rows have the sizes they came
+            // in with until the project is written (doc-looks.ts)
+            const sizeNodes = liftSizeNodes(allOps, cursor, splats, stateNodes.map(Boolean));
+            putBack = () => {
+                colourNodes.putBack();
+                sizeNodes.putBack();
+            };
 
             // merge, switch and layer nodes; a merged object's data is not written
             const combined = storeCombine(allOps, cursor, splats, placeOf);
@@ -824,7 +831,7 @@ const registerDocEvents = (scene: Scene, events: Events) => {
                 // render passes, viewer, cache and stats nodes, with their settings
                 inspectNodes: storeInspectNodes(allOps, cursor, splats, placeOf),
                 // the cleanup and look nodes that are kept as nodes (doc-looks.ts)
-                looks: storeLookNodes(allOps, cursor, splats, placeOf),
+                looks: storeLookNodes(allOps, cursor, splats, placeOf, sizeNodes.baked),
                 // time nodes, and colour nodes with keys (doc-time.ts)
                 timeNodes: storeTimeNodes(allOps, cursor, splats, placeOf),
                 colourNodes: colourNodes.stored,
