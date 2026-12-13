@@ -596,7 +596,8 @@ class TimelinePanel extends Container {
         volume.min = '0';
         volume.max = '1.5';
         volume.step = '0.01';
-        volume.value = String(events.invoke('audio.volume') ?? 1);
+        // the engine is registered after the panel; it starts at full volume
+        volume.value = '1';
         volume.addEventListener('input', () => {
             events.fire('audio.setVolume', parseFloat(volume.value));
         });

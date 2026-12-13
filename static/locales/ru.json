@@ -758,6 +758,7 @@
     "audio.ref-distance": "опорное расстояние",
     "audio.rolloff": "затухание",
     "audio.cannot-decode": "Этот браузер не может декодировать аудио",
+    "audio.gsv-skipped": "Ни одна кодировка этих аудиодорожек не декодируется в этом браузере, поэтому они пропущены: {{tracks}}",
     "training.dataset": "Датасет",
     "training.pick-folder": "Выбрать папку…",
     "training.pick-files": "Выбрать файлы…",

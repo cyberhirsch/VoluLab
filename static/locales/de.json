@@ -758,6 +758,7 @@
     "audio.ref-distance": "Referenzabstand",
     "audio.rolloff": "Abfall",
     "audio.cannot-decode": "Dieser Browser kann das Audio nicht dekodieren",
+    "audio.gsv-skipped": "Keine Kodierung dieser Audiospuren lässt sich in diesem Browser dekodieren, daher wurden sie ausgelassen: {{tracks}}",
     "training.dataset": "Datensatz",
     "training.pick-folder": "Ordner wählen…",
     "training.pick-files": "Dateien wählen…",

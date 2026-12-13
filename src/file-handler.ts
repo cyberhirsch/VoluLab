@@ -1,6 +1,7 @@
 import { path, Quat, Vec3 } from 'playcanvas';
 
-import { AUDIO_EXTENSIONS, isAudioFile } from './audio/audio-nodes';
+import { AUDIO_EXTENSIONS, AudioOp, isAudioFile } from './audio/audio-nodes';
+import { readGsvAudio } from './audio/gsv-audio';
 import { CreateDropHandler } from './drop-handler';
 import { ElementType } from './element';
 import { Events } from './events';
@@ -338,6 +339,27 @@ const initFileHandler = (scene: Scene, events: Events, dropTarget: HTMLElement) 
         });
     };
 
+    // A GSV's audio tracks (GSV_audio) as audio nodes. A point source or a
+    // sound field follows the model, whose space is the file's; a plain
+    // track plays as it is.
+    const importGsvAudio = async (blob: Blob) => {
+        const { tracks, skipped } = await readGsvAudio(blob);
+        if (!tracks.length && !skipped.length) return;
+        await events.invoke('plysequence.setFrameAsync', 0);
+        const splat = events.invoke('sequence.splat') as Splat | null;
+        tracks.forEach(({ name, settings, segments }) => {
+            const op = events.invoke('audio.addNode', name, segments, settings, true) as AudioOp;
+            if (splat && op?.output.spatial) events.fire('audio.setFollow', op.output, splat);
+        });
+        if (skipped.length) {
+            await events.invoke('showPopup', {
+                type: 'info',
+                header: i18n.t('audio.group'),
+                message: i18n.t('audio.gsv-skipped', { tracks: skipped.join(', ') })
+            });
+        }
+    };
+
     // import a TGH volumetric video checkpoint: the model is held in memory
     // and evaluated per frame by a TghFrameSource, so the whole sequence
     // plays from this one file
@@ -376,6 +398,9 @@ const initFileHandler = (scene: Scene, events: Events, dropTarget: HTMLElement) 
                 events.fire('timeline.setFrameRate', model.meta.fps);
             }
             showFirstFrame(events);
+            if (format === 'gsv') {
+                await importGsvAudio(blob);
+            }
         } catch (error) {
             await showLoadError(error.message ?? error, file.filename);
         } finally {

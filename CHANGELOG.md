@@ -69,6 +69,23 @@ on the timeline's own time - its frame rate, length and wrap, which are the
 scene's - and an object's time nodes do not move it, even when a track
 follows that object. A track's own offset is how it is placed.
 
+### GSV_audio read
+
+Opening a .gsv whose meta.json has `audio` makes an audio node per track
+(src/audio/gsv-audio.ts). Each track takes the first of its codings - its
+own segments, then each of its `alternatives` - whose every segment this
+browser decodes; decoding is the test, since `canPlayType` only ever says
+"maybe". A track none of whose codings decode is left out, and a popup
+says which. Point sources and sound fields follow the model, whose space is
+the file's, so `position`, `path` and the field's orientation are taken as
+the file has them and go with whatever transform the model gets. `path`
+keys are scene seconds. The GSV reader holds the whole file in memory, so
+segments are read whole rather than by time window.
+
+Checked with the mira sample and two tracks added: a stereo track whose
+first coding is not audio at all and whose WAV alternative is in two
+segments, and a point source on a keyed path.
+
 ---
 
 ## Transform nodes on lights, primitives and camera objects

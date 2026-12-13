@@ -758,6 +758,7 @@
     "audio.ref-distance": "基準距離",
     "audio.rolloff": "減衰",
     "audio.cannot-decode": "このブラウザーではオーディオをデコードできません",
+    "audio.gsv-skipped": "これらのオーディオトラックはこのブラウザーでデコードできる形式がないため、省略しました: {{tracks}}",
     "training.dataset": "データセット",
     "training.pick-folder": "フォルダを選択…",
     "training.pick-files": "ファイルを選択…",

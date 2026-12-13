@@ -758,6 +758,7 @@
     "audio.ref-distance": "기준 거리",
     "audio.rolloff": "감쇠",
     "audio.cannot-decode": "이 브라우저는 오디오를 디코딩할 수 없습니다",
+    "audio.gsv-skipped": "이 오디오 트랙은 이 브라우저에서 디코딩할 수 있는 형식이 없어 제외되었습니다: {{tracks}}",
     "training.dataset": "데이터셋",
     "training.pick-folder": "폴더 선택…",
     "training.pick-files": "파일 선택…",

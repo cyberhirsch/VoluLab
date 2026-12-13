@@ -758,6 +758,7 @@
     "audio.ref-distance": "参考距离",
     "audio.rolloff": "衰减",
     "audio.cannot-decode": "此浏览器无法解码该音频",
+    "audio.gsv-skipped": "这些音轨没有可在此浏览器中解码的编码，已略过：{{tracks}}",
     "training.dataset": "数据集",
     "training.pick-folder": "选择文件夹…",
     "training.pick-files": "选择文件…",

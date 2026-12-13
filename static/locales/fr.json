@@ -758,6 +758,7 @@
     "audio.ref-distance": "distance de référence",
     "audio.rolloff": "atténuation",
     "audio.cannot-decode": "Ce navigateur ne peut pas décoder l'audio",
+    "audio.gsv-skipped": "Aucun codage de ces pistes audio n'est décodable dans ce navigateur ; elles ont été ignorées : {{tracks}}",
     "training.dataset": "Jeu de données",
     "training.pick-folder": "Choisir un dossier…",
     "training.pick-files": "Choisir des fichiers…",
