@@ -1,6 +1,6 @@
 # GSV: Gaussian Splat Video
 
-Draft 0.2. A file format for 4D Gaussian splats; extension `.gsv`.
+Draft 0.3. A file format for 4D Gaussian splats; extension `.gsv`.
 
 ## 1. Purpose
 
@@ -49,10 +49,28 @@ harmonics. Section 10 notes where extensions would go; audio is one,
 
 ## 3. Container
 
-A GSV file is a ZIP archive with every entry **stored** (no deflate), no
-data descriptors and no zip64. Stored entries can be read by HTTP Range
-straight out of the archive once the central directory is known, and WebP
-is compressed already.
+A GSV file is a ZIP archive with every entry **stored** (no deflate) and
+no data descriptors. Stored entries can be read by HTTP Range straight out
+of the archive once the central directory is known, and WebP is compressed
+already.
+
+**Size limit and zip64.** Which ZIP features a file may use depends on its
+encoding (section 7):
+
+- A file whose pages are all `webp` (the compact encoding) MUST NOT use
+  zip64. Such a file therefore stays under 4 GiB, with fewer than 65,535
+  entries and every offset below 2^32, and a web player needs only the
+  plain ZIP structures to find its entries. A longer recording that would
+  pass the limit is split into several files, or served unpacked.
+- A file with any `f32` page (the lossless encoding) MAY use zip64. A
+  writer uses it only where the plain structures cannot hold a size, an
+  offset or the entry count. Entries stay stored and data descriptors stay
+  forbidden, so an entry is still found by its byte position and read by
+  HTTP Range once the zip64 end-of-central-directory record is known.
+- A reader that accepts `f32` pages (an archival or conversion tool) MUST
+  read zip64. A web player that reads only `webp` MAY refuse a zip64 file;
+  it says so rather than failing silently.
+- An unpacked GSV has no size limit.
 
 ```
 scene.gsv
@@ -641,7 +659,7 @@ Rules:
   within `1e-5`, SH within `1e-6`.
 - **Writers** must produce files that pass a reader's validation: counts
   matching the textures, every block in range, codebooks of the stated
-  size.
+  size. A writer never sets zip64 in an all-`webp` file (section 3).
 - **Round trip**: `f32` → `webp` → decode must stay within the quantisation
   error of each field (section 7.2).
 
