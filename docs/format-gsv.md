@@ -541,9 +541,12 @@ a player picks the first it can decode.
 
 - `stereo` (or `mono`): plain channels, not placed in the scene.
 - `ambisonic`: a sound field, order 1 to 3, ACN channel order with SN3D
-  normalisation (AmbiX). It is oriented in file space and turns with the
-  scene's `transform` and with any transform the viewer applies to the
-  scene.
+  normalisation (AmbiX). It is oriented in file space: its first-order
+  components X, Y and Z point along file space's x, y and z axes (AmbiX's
+  own X front, Y left, Z up is rotated into file space when the file is
+  written). It turns with the scene's `transform` and with any transform
+  the viewer applies to the scene. A player that decodes only the first
+  order uses the first four channels, which are the first order exactly.
 - `point`: a mono source at a position in file space, fixed or keyed over
   time, rendered with the player's spatialiser (HRTF on headphones). It
   moves with the scene like a primitive does.
@@ -618,7 +621,14 @@ Rules:
 - `position` and `path` are in file space and go through `transform` like
   primitive positions; `path` wins over `position`.
 - An Opus segment SHOULD start with full pre-skip handling, so that
-  segments join without a gap or a click.
+  segments join without a gap or a click: its header's pre-skip covers the
+  encoder's look-ahead, and its last granule position cuts the padding off
+  the end, so each segment decodes to exactly its `duration`.
+- An ambisonic track in Opus uses channel mapping family 2 (RFC 8486).
+  Browsers' WebCodecs encode Opus for one or two channels only, so a
+  browser-side writer stores a sound field as WAV or FLAC instead.
+- `path` times are scene seconds, like `offset`, not seconds into the
+  track.
 
 ## 11. Conformance
 

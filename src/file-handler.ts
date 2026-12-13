@@ -1,7 +1,8 @@
-import { path, Quat, Vec3 } from 'playcanvas';
+import { Mat4, path, Quat, Vec3 } from 'playcanvas';
 
 import { AUDIO_EXTENSIONS, AudioOp, isAudioFile } from './audio/audio-nodes';
-import { readGsvAudio } from './audio/gsv-audio';
+import { readGsvAudio, writeGsvAudio } from './audio/gsv-audio';
+import { SceneAudio } from './audio/scene-audio';
 import { CreateDropHandler } from './drop-handler';
 import { ElementType } from './element';
 import { Events } from './events';
@@ -472,11 +473,16 @@ const initFileHandler = (scene: Scene, events: Events, dropTarget: HTMLElement) 
 
         events.fire('startSpinner');
         try {
+            // the scene's audio as GSV_audio tracks; positions go from scene
+            // space into the file's, which is the model's own
+            const tracks = (events.invoke('audio.list') ?? []) as SceneAudio[];
+            const toFile = splat ? new Mat4().copy(splat.entity.getWorldTransform()).invert() : null;
+            const audio = tracks.length ? await writeGsvAudio(tracks, { followed: splat, toFile }) : null;
             const bytes = await writeGsv(source.model, {
                 frames: source.frameCount,
                 fps: events.invoke('timeline.frameRate') ?? source.model.meta.fps,
                 zUp: source.model.meta.zUp
-            }, { encoding, device, mortonOrder, staticSet, colour: debug ? bakeDebugColor(splat) : undefined });
+            }, { encoding, device, mortonOrder, staticSet, audio, colour: debug ? bakeDebugColor(splat) : undefined });
             if (writable) {
                 await writable.write(bytes as BlobPart);
                 await writable.close();

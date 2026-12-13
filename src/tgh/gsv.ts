@@ -3,6 +3,7 @@ import { ZipReadFileSystem } from '@playcanvas/splat-transform';
 import { checkCodebooks, decodePalette, decodeWebpPage, encodeWebpPages, MotionPage, WebpCodebooks, WebpPageInfo } from './gsv-webp';
 import { TghModel } from './tgh-model';
 import { version } from '../../package.json';
+import type { GsvAudio } from '../audio/gsv-audio';
 import { BlobReadSource } from '../io';
 import { storedZip, ZipEntry } from '../io/write/stored-zip';
 
@@ -116,6 +117,8 @@ type GsvMeta = {
     levels: number[];
     pages: GsvPage[];
     blocks: GsvBlock[];
+    // GSV_audio (10.1)
+    audio?: GsvAudio;
     extensionsUsed?: string[];
     extensionsRequired?: string[];
 };
@@ -185,6 +188,8 @@ const mortonOrder = (rows: Uint32Array, xyz: Float32Array): Uint32Array => {
 };
 
 type WriteOptions = {
+    // GSV_audio tracks and their files (audio/gsv-audio.ts)
+    audio?: { meta: GsvAudio, files: ZipEntry[] } | null;
     encoding?: 'f32' | 'webp';
     // required for webp: the SH palette is clustered on the GPU
     device?: GPUDevice;
@@ -445,13 +450,16 @@ const writeGsv = async (model: TghModel, timeline: GsvTimeline, options: WriteOp
         levels,
         pages,
         blocks: metaBlocks,
-        extensionsUsed: [],
+        ...(options.audio ? { audio: options.audio.meta } : {}),
+        // audio is only ever used: a reader without it shows the splats in silence
+        extensionsUsed: options.audio ? ['GSV_audio'] : [],
         extensionsRequired: []
     };
 
     // meta.json first, so a streaming reader can start before the
     // central directory arrives
     files.unshift({ name: 'meta.json', data: new TextEncoder().encode(JSON.stringify(meta)) });
+    files.push(...(options.audio?.files ?? []));
     return storedZip(files);
 };
 

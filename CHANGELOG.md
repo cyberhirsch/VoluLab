@@ -86,6 +86,38 @@ Checked with the mira sample and two tracks added: a stereo track whose
 first coding is not audio at all and whose WAV alternative is in two
 segments, and a point source on a keyed path.
 
+### GSV_audio write
+
+The GSV export writes the scene's audio nodes as `GSV_audio` tracks, and
+lists the extension in `extensionsUsed` only, so a reader without it shows
+the splats in silence. Mono and stereo are encoded to Opus with WebCodecs'
+`AudioEncoder` and muxed into Ogg by a small muxer of our own
+(src/audio/audio-encode.ts: pages, lacing, CRC, OpusHead with the encoder's
+pre-skip, and an end granule that cuts the padding off), since the Ogg
+libraries around are not MIT or BSD. The input runs on in silence past the
+end so the packets cover every sample after the pre-skip. Where the
+browser has no Opus encoder, and for a sound field's four channels (Opus
+above two channels needs mapping family 2, which WebCodecs does not
+offer), the track is WAV. Tracks are cut into 30-second segments.
+
+Muted tracks, and those another track's solo silences, are left out: the
+file holds what is heard. Point positions and paths go from scene space
+into the file's (the inverse of the model's world transform) unless the
+track follows the model, and a sound field not following it is turned into
+file space the same way (first order, which turns as a vector does).
+
+Checked by writing a lossless GSV of a small model with a 70 s stereo
+click track (three Opus segments), a point source and a four-channel field
+(WAV), then opening it: every segment decodes to exactly its length, and
+all 70 clicks land 2 samples after the second across the segment joins -
+the same 2 samples the detection threshold gives on the original.
+
+The spec (format-gsv.md 10.1) is clarified where the work showed gaps: a
+sound field's X, Y and Z are along file space's axes; an ambisonic track
+in Opus uses mapping family 2, so a browser writer stores it as WAV or
+FLAC; `path` times are scene seconds; and what the pre-skip and the last
+granule do for a segment's exact length.
+
 ---
 
 ## Transform nodes on lights, primitives and camera objects
