@@ -1,13 +1,15 @@
 import { i18n } from './localization';
 import { fieldDefault } from './value-fields';
 import type { Events } from '../events';
+import { PackedVideoReader } from '../rgbd/packed-video';
 import type { RgbdImportOp, RgbdPointsOp } from '../rgbd/rgbd-ops';
 import type { RgbdFrameSource } from '../rgbd/rgbd-source';
-import { defaultRgbdSettings, type RgbdSettings } from '../rgbd/rgbd-types';
+import { defaultRgbdSettings, PACKED_ENCODINGS, PACKED_LAYOUTS, type RgbdSettings } from '../rgbd/rgbd-types';
 
 /**
  * The node pane's faces for the two RGB-D nodes: the import node (what
- * the recording is) and the points node (how its pixels become gaussians).
+ * the recording is, how a packed video is read, and reading a video the
+ * other way) and the points node (how its pixels become gaussians).
  */
 
 const t = (key: string) => i18n.t(`rgbd.${key}`);
@@ -91,11 +93,11 @@ const kit = (root: HTMLElement, settings: RgbdSettings, apply: (given: Partial<R
 
 const logError = (p: any) => p?.catch?.((e: unknown) => console.error(e));
 
-/** the RGB-D import node: the recording and its streams */
+/** the RGB-D import node: the recording, its streams, its packing */
 const buildRgbdImportFace = (events: Events, op: RgbdImportOp): HTMLElement => {
     const root = document.createElement('div');
     root.className = 'nd-rgbd';
-    const ui = kit(root, op.packing, () => {});
+    const ui = kit(root, op.packing, given => logError(events.invoke('rgbd.applyPacking', op, given)));
     const info = op.info;
 
     ui.heading(t('heading'));
@@ -114,6 +116,19 @@ const buildRgbdImportFace = (events: Events, op: RgbdImportOp): HTMLElement => {
         ui.stat(t('outputs'), op.outputPorts.map(o => o.label).join(', '));
     }
 
+    // how a packed video is packed
+    if (op.reader instanceof PackedVideoReader) {
+        ui.choice(t('layout'), 'layout', PACKED_LAYOUTS.map(value => ({ value, label: t(`layout-${value}`) })));
+        ui.choice(t('encoding'), 'encoding', PACKED_ENCODINGS.map(value => ({ value, label: t(`encoding-${value}`) })));
+        ui.number(t('range-near'), 'rangeNear', 0.1);
+        ui.number(t('range-far'), 'rangeFar', 0.1);
+        if (!op.reader.hints.intrinsics) ui.number(t('fov'), 'fov', 1, t('fov-tip'));
+    }
+
+    // a video read the wrong way: camera footage for the capture path instead
+    if (op.origin.kind === 'video') {
+        ui.button(t('read-as'), t('to-capture'), t('to-capture-tip'), () => logError(events.invoke('rgbd.toCapture', op)));
+    }
     return root;
 };
 

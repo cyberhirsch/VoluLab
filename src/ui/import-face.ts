@@ -6,6 +6,7 @@ import { resolveDropPayload } from '../drop-handler';
 import { DatasetOp, EditOp, PoseMatcher, PoseOp, describeCounts, isImageNode, type DatasetInput } from '../edit-ops';
 import { Events } from '../events';
 import { isHeic, withHeicAsJpeg } from '../io/heic';
+import { classifyVideo } from '../rgbd/rgbd-import';
 import { BridgeImage } from '../training/bridge-client';
 import { posesReady } from '../training/bridge-ingest';
 import { isIgnoredFile, isImageSet, listDirectory, looksLikeDataset, packDataset } from '../training/dataset';
@@ -24,6 +25,7 @@ class ImportFace extends Container {
 
     private sourceLabel: HTMLElement;
     private countsLine: HTMLElement;
+    private rgbdRow: HTMLElement;
     private noticeLine: HTMLElement;
     private photos: ImportPhotos;
 
@@ -83,6 +85,25 @@ class ImportFace extends Container {
         this.noticeLine.className = 'tf-notice';
         this.noticeLine.hidden = true;
         section.appendChild(this.noticeLine);
+
+        // a video that is a packed RGB-D video after all: an RGB-D import
+        // node takes this one's place
+        this.rgbdRow = document.createElement('div');
+        this.rgbdRow.className = 'tf-row';
+        this.rgbdRow.hidden = true;
+        const toRgbd = document.createElement('button');
+        toRgbd.className = 'tf-button';
+        toRgbd.type = 'button';
+        toRgbd.textContent = i18n.t('rgbd.to-rgbd');
+        toRgbd.title = i18n.t('rgbd.to-rgbd-tip');
+        toRgbd.addEventListener('click', () => {
+            const source = this.op?.original as any;
+            if (source?.kind === 'video') {
+                this.events.invoke('rgbd.replaceCapture', this.op, source.file, source.file.name ?? this.op.sourceName)?.catch?.(() => {});
+            }
+        });
+        this.rgbdRow.appendChild(toRgbd);
+        section.appendChild(this.rgbdRow);
 
         // the photos it holds, which of them go on, their thumbnails
         this.photos = new ImportPhotos(events);
@@ -215,6 +236,14 @@ class ImportFace extends Container {
             const file = files[0];
             const name = lower[0];
             if (file.type.startsWith('video/') || ['.mp4', '.mov', '.webm', '.mkv'].some(ext => name.endsWith(ext))) {
+                // a packed RGB-D video is not footage to pose: it becomes
+                // an RGB-D import node in this one's place
+                const kind = await classifyVideo(this.events, file, file.name);
+                if (!kind) return;
+                if (kind.kind === 'rgbd') {
+                    if (this.op) await this.events.invoke('rgbd.replaceCapture', this.op, file, file.name, kind.settings);
+                    return;
+                }
                 if (await posesReady()) {
                     // the video is held here; its pose node extracts the
                     // frames and poses them - nothing touches disk
@@ -328,6 +357,7 @@ class ImportFace extends Container {
             (op.source || op.awaitingPoses ?
                 op.sourceName :
                 i18n.t('training.no-dataset'));
+        this.rgbdRow.hidden = (op.original as any)?.kind !== 'video';
         const counts = describeCounts(op.counts, (kind, n) => `${i18n.t(`import.count-${kind}`)}: ${n}`);
         this.countsLine.textContent = counts;
         this.countsLine.hidden = !counts;

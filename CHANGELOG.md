@@ -9,6 +9,32 @@ months finds out why before they change it.
 
 ---
 
+## Packed RGB-D video, and telling it from camera footage
+
+An mp4 or webm with colour and depth in one frame is read with WebCodecs
+(mediabunny's CanvasSink): side by side or one above the other, depth as
+hue or grey over a set range. Record3D (depth left as hue over 0..3 m, K
+from metadata.json or the mp4's tags) and Depthkit combined-per-pixel
+(colour on top, hue between nearClip and farClip, intrinsics from its
+metadata file) are set up from their metadata; anything else from the
+import node's settings. Playback walks one decoder forward rather than
+seeking for every frame.
+
+A dropped video used to go straight to the capture path - an import node
+and a pose node posing it - and an RGB-D video did too. Now a video is
+footage unless something says RGB-D: a Record3D or Depthkit metadata file
+dropped with it, that metadata in its own tags, or its first two frames,
+where one half is pure hue (or colourless and smoother than the other)
+and the other is in colour. Where they disagree or only half fit - or the
+name says RGB-D - the user is asked, with the packing found chosen. The
+capture import node has "read as RGB-D video", the RGB-D import node
+"camera footage", to switch an import that went the wrong way.
+
+Hue survives video coding badly: on generated data the wall came back
+4.6 mm off with the default (untagged BT.601) encode and 20 mm off with a
+BT.709-tagged one; the sphere's median error was about 1-2 cm. Packed
+video is centimetre-grade.
+
 ## RGB-D import: image sequences, an import node and a points node
 
 Colour plus depth recordings come in as two nodes (docs/rgbd-import.md).
