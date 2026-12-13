@@ -12,6 +12,7 @@ import { flickerRemoval } from './flicker-removal';
 import { fog } from './fog-node';
 import { freezeBackground } from './freeze-background';
 import { opacity } from './opacity';
+import { size } from './size';
 import { stillMovingSplit } from './still-moving-split';
 import { temporalDenoise } from './temporal-denoise';
 
@@ -22,6 +23,7 @@ const LOOK_NODES: LookSpec[] = [
     fillHole,
     freezeBackground,
     opacity,
+    size,
     colourMatch,
     exposureDrift,
     fog

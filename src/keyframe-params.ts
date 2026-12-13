@@ -6,6 +6,7 @@ import { composeGrades, toGrade } from './grade-palette';
 import { keyableLive } from './keyframe-driver';
 import { evaluate, keyable, ParamSpec, trackOf } from './keyframes';
 import { GradeRowsOp } from './look/grade-rows';
+import { SizeOp } from './look/size';
 import { AttributeSelectOp, ColourSelectOp, GrowSelectOp, MotionSelectOp, RegionSelectOp, SelectionNodeOp } from './select-nodes';
 
 /**
@@ -148,6 +149,20 @@ const registerKeyframeParams = () => {
         op.splat.scene.forceRender = true;
         return true;
     });
+
+    // ---- size node: the factor, the absolute size and the stretch; shown
+    // in place while nothing after it reads or changes the sizes
+
+    keyable(SizeOp, (['factor', 'size', 'stretch'] as const).map((id): ParamSpec<SizeOp> => ({
+        id,
+        min: id === 'factor' ? 0.05 : 0,
+        max: id === 'factor' ? 10 : id === 'stretch' ? 3 : undefined,
+        get: op => op[id],
+        set: (op, v) => {
+            op.settings = { [id]: v };
+        }
+    })));
+    keyableLive(SizeOp, (op, later) => op.show(op.settings, later));
 
     // ---- the object's own grade (a colour node with nothing selected)
 
