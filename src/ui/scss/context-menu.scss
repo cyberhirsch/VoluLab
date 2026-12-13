@@ -65,6 +65,34 @@
     color: $ink-3;
 }
 
+// a flex row ignores the hidden attribute unless told
+.ctx-menu [hidden] {
+    display: none !important;
+}
+
+// the arrow keys' highlight looks like the hover
+.ctx-menu-item.ctx-menu-current {
+    background-color: $clr-hilight;
+    color: $clr-active;
+}
+
+// what has been typed to narrow the list
+.ctx-menu-filter {
+    height: $h-row;
+    padding: 0 $pad-x;
+    line-height: $h-row;
+    border-bottom: $border-width solid $ink-3;
+    color: $clr-active;
+    white-space: nowrap;
+}
+
+.ctx-menu-empty {
+    height: $h-row;
+    padding: 0 $pad-x;
+    line-height: $h-row;
+    color: $ink-4;
+}
+
 .ctx-menu-separator {
     height: $border-width;
     margin: 2px 0;
