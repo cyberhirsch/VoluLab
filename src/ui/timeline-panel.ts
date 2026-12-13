@@ -30,6 +30,7 @@ class Ticks extends Container {
         this.append(workArea);
 
         let frameFromOffset: (offset: number) => number;
+        let streamState: { from: number, to: number, frames: number, buffering: boolean, progress: number | null } | null = null;
         let moveCursor: (frame: number) => void;
 
         // pcui wrappers around key markers, kept so their tooltips unregister
@@ -206,6 +207,27 @@ class Ticks extends Container {
                 createKey(keyFrame, index);
             });
 
+            // a streamed model's resident span, and whether the playhead
+            // has run past it (gsv-stream-source.ts)
+            if (streamState) {
+                const { from, to, frames, buffering, progress } = streamState;
+                const range = document.createElement('div');
+                range.classList.add('stream-range');
+                const a = offsetFromFrame(Math.max(0, Math.min(numFrames - 1, from * frames)));
+                const b = offsetFromFrame(Math.max(0, Math.min(numFrames - 1, to * frames)));
+                range.style.left = `${a}px`;
+                range.style.width = `${Math.max(1, b - a)}px`;
+                workArea.dom.appendChild(range);
+                if (buffering || progress !== null) {
+                    const status = document.createElement('div');
+                    status.classList.add('stream-status');
+                    status.classList.toggle('buffering', buffering);
+                    const percent = progress !== null ? ` ${Math.round(progress * 100)}%` : '';
+                    status.textContent = `${i18n.t(buffering ? 'stream.buffering' : 'stream.reading')}${percent}`;
+                    workArea.dom.appendChild(status);
+                }
+            }
+
             // cursor
 
             const cursor = document.createElement('div');
@@ -283,6 +305,14 @@ class Ticks extends Container {
 
         // rebuild the timeline on dom resize
         new ResizeObserver(() => rebuild()).observe(workArea.dom);
+
+        // a streamed model's resident span: drawn under the ticks
+        events.on('stream.state', (state: { from: number, to: number, buffering: boolean, progress: number | null, splat: any } | null) => {
+            const next = state ? { ...state, frames: state.splat?.motionFrames || events.invoke('timeline.frames') } : null;
+            const same = JSON.stringify(next && { ...next, splat: null }) === JSON.stringify(streamState && { ...streamState, splat: null });
+            streamState = next;
+            if (!same) rebuild();
+        });
 
         // rebuild when timeline frames change
         events.on('timeline.frames', () => {

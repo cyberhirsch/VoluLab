@@ -366,8 +366,15 @@ const initFileHandler = (scene: Scene, events: Events, dropTarget: HTMLElement) 
     const importTghModel = async (file: ImportFile) => {
         events.fire('startSpinner');
         try {
-            const blob: Blob = file.contents ?? await (await fetch(file.url)).blob();
             const format = file.filename.toLowerCase().endsWith('.gsv') ? 'gsv' : 'npz';
+            // a GSV larger than the memory budget plays streamed by time
+            // window (gsv-stream-events.ts); smaller ones load whole below
+            const streamed = format === 'gsv' ? await events.invoke('stream.import', file) as { splat: Splat | null, blob: Blob | null } | null : null;
+            if (streamed) {
+                if (streamed.blob) await importGsvAudio(streamed.blob, streamed.splat);
+                return;
+            }
+            const blob: Blob = file.contents ?? await (await fetch(file.url)).blob();
             const model = format === 'gsv' ?
                 await readGsv(blob) :
                 await TghModel.fromNpz(blob);
@@ -927,6 +934,8 @@ const initFileHandler = (scene: Scene, events: Events, dropTarget: HTMLElement) 
 
     events.function('scene.export', async (exportType: ExportType) => {
         const splats = getSplats();
+        // a streamed model holds one span of its gaussians, not all of them
+        if (events.invoke('stream.blocksWhole', splats)) return;
 
         const hasFilePicker = !!window.showSaveFilePicker;
 

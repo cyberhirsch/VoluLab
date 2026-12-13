@@ -179,6 +179,29 @@
                 pointer-events: none;
             }
 
+            // a streamed model's resident span, and its loading state
+            > .stream-range {
+                position: absolute;
+                bottom: 0;
+                height: 3px;
+                background-color: $clr-icon-hilight;
+                opacity: 0.6;
+                pointer-events: none;
+            }
+
+            > .stream-status {
+                position: absolute;
+                right: 24px;
+                top: 2px;
+                font-size: 11px;
+                color: $clr-default;
+                pointer-events: none;
+
+                &.buffering {
+                    color: $clr-hilight;
+                }
+            }
+
             > .time-label {
                 position: absolute;
                 font-size: 12px;

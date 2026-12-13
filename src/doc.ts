@@ -591,6 +591,9 @@ const registerDocEvents = (scene: Scene, events: Events) => {
     };
 
     const saveDocument = async (options: { stream?: FileSystemWritableFileStream, filename?: string }) => {
+        // a streamed model holds one span of its gaussians: a project would
+        // keep that span as the model
+        if (events.invoke('stream.blocksWhole')) return;
         events.fire('startSpinner');
         // grades of keyed colour nodes taken off the objects while they are written
         let putBack: () => void = null;

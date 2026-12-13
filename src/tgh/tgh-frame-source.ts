@@ -52,6 +52,11 @@ class TghFrameSource implements FrameSource {
 
     showFrame?: (splat: Splat, index: number) => void;
 
+    /** The motion the GPU plays, once getFrame has built it (null on the CPU path). */
+    get gpuMotion() {
+        return this.motion;
+    }
+
     // EasyVolcap trains frame f of N at t = f / N (frame_to_t: the range
     // plus one step), so the last frame sits one step short of t = 1
     private timeOf(index: number) {

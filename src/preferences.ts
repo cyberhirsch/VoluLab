@@ -2,6 +2,7 @@ import { Color } from 'playcanvas';
 
 import { Events } from './events';
 import { SceneConfig } from './scene-config';
+import { defaultBudgetMB } from './tgh/gsv-stream-source';
 import { i18n } from './ui/localization';
 
 const storageKey = 'volulab:preferences';
@@ -96,7 +97,9 @@ const registerPreferences = (events: Events, config: SceneConfig, urlArgs: any) 
         { key: 'camera.showInfo', setCommand: 'camera.setShowInfo', urlPath: 'show.cameraInfo', getDefault: () => config.show.cameraInfo, validate: isBool },
         { key: 'camera.mode', setCommand: 'camera.setMode', getDefault: () => 'centers', validate: isEnum(['centers', 'rings']) },
         { key: 'camera.overlay', setCommand: 'camera.setOverlay', urlPath: 'camera.overlay', getDefault: () => config.camera.overlay, validate: isBool },
-        { key: 'camera.controlMode', setCommand: 'camera.setControlMode', getDefault: () => 'orbit', validate: isEnum(['orbit', 'fly']) }
+        { key: 'camera.controlMode', setCommand: 'camera.setControlMode', getDefault: () => 'orbit', validate: isEnum(['orbit', 'fly']) },
+        // the memory a GSV streamed by time window may keep resident, MB (gsv-stream-events.ts)
+        { key: 'stream.budget', setCommand: 'stream.setBudget', getDefault: () => defaultBudgetMB(), validate: isNumber(128, 65536) }
     ];
 
     // load and validate the stored blob. unknown keys and invalid values are
