@@ -1,5 +1,5 @@
 import { CommandQueue } from './command-queue';
-import { AddSplatOp, EditOp, MultiOp, SelectOp, SelectStep, StateOp } from './edit-ops';
+import { AddSplatOp, EditOp, MultiOp, RemoveImportOp, SelectOp, SelectStep, StateOp } from './edit-ops';
 import { Events } from './events';
 import { Splat } from './splat';
 
@@ -59,6 +59,11 @@ const footprint = (op: EditOp): Footprint | null => {
         };
     }
 
+    // deleted import nodes: what they took out is all they change
+    if (op instanceof RemoveImportOp) {
+        return { reads: [], writes: [...op.targets] };
+    }
+
     const o = op as any;
     const reads: object[] = [];
     const writes: object[] = [];
@@ -80,6 +85,43 @@ const footprint = (op: EditOp): Footprint | null => {
     if (o.output) writes.push(o.output);
 
     return reads.length || writes.length ? { reads, writes } : null;
+};
+
+/** the object an op acts on, a group's by its first member that has one */
+const opObject = (op: EditOp): object | null => {
+    if (op instanceof MultiOp) {
+        for (const inner of op.ops) {
+            const o = opObject(inner);
+            if (o) return o;
+        }
+        return null;
+    }
+    const splat = (op as any).splat;
+    return splat && typeof splat === 'object' ? splat : null;
+};
+
+/**
+ * What deleted import nodes have taken out, up to `cursor`: their objects,
+ * tracks and capture ops, and the nodes deleted with them.
+ */
+const goneBefore = (ops: EditOp[], cursor: number) => {
+    const gone = new Set<object>();
+    for (let i = 0; i < cursor && i < ops.length; i++) {
+        const op = ops[i];
+        if (op instanceof RemoveImportOp && !op.bypassed) op.gone.forEach(g => gone.add(g));
+    }
+    return gone;
+};
+
+/**
+ * Is this op out of sight: a deleted import node's step itself, or a node
+ * that went with what it deleted - taken out with it, or on the chain of
+ * an object it took out.
+ */
+const isGone = (op: EditOp, gone: Set<object>) => {
+    if (op instanceof RemoveImportOp || gone.has(op)) return true;
+    const object = opObject(op);
+    return !!object && gone.has(object);
 };
 
 class EditHistory {
@@ -142,6 +184,23 @@ class EditHistory {
         // read access for views that draw the history rather than drive it -
         // the node panel builds its graph from this
         events.function('edit.history', () => ({ ops: this.history, cursor: this.cursor }));
+
+        // what deleted import nodes have taken out, and the history without
+        // it and without their own steps - what a project stores
+        events.function('edit.gone', () => goneBefore(this.history, this.cursor));
+        events.function('edit.live', () => {
+            const gone = goneBefore(this.history, this.cursor);
+            const ops: EditOp[] = [];
+            let cursor = 0;
+            this.history.forEach((op, i) => {
+                if (isGone(op, gone)) return;
+                ops.push(op);
+                if (i < this.cursor) cursor++;
+            });
+            return { ops, cursor };
+        });
+        // is the history inside an op's do or undo right now
+        events.function('edit.applying', () => this.applying);
     }
 
     // bumped when the scene is cleared: work queued (or running) for the
@@ -724,4 +783,4 @@ class EditHistory {
     }
 }
 
-export { EditHistory, produces };
+export { EditHistory, goneBefore, isGone, produces };

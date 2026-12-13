@@ -541,8 +541,11 @@ const registerRenderEvents = (scene: Scene, events: Events) => {
                     }
 
                     // sort a newly loaded frame, and the rest if the camera
-                    // moved (GPU-played models were sorted above)
-                    const rest = moved ? visible().filter(splat => !splat.motion && splat !== newSplat) : [];
+                    // moved (GPU-played models were sorted above). With the
+                    // camera still, the GPU-played models are sorted for
+                    // their new time: each follows the timeline on its own
+                    // (editor.ts), so the sequence hands none of them back
+                    const rest = visible().filter(splat => splat !== newSplat && (moved ? !splat.motion : !!splat.motion));
                     await sortAndWait(newSplat ? [newSplat, ...rest] : rest);
 
                     return newSplat;

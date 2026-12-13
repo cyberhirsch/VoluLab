@@ -1,54 +1,24 @@
 import { AudioFollow, AudioSegment, AudioSettings, defaultAudioSettings, SceneAudio } from './scene-audio';
-import { EditOp, PortSpec } from '../edit-ops';
+import { Element, ElementType } from '../element';
 import { Events } from '../events';
 import { Scene } from '../scene';
 import { ScenePrimitive } from '../scene-primitive';
 import { Splat } from '../splat';
 
 /**
- * The audio node: one track in the scene, for the timeline to play.
+ * Audio is an output of an import node.
  *
- * Like a primitive node it makes the thing it stands for and takes nothing
- * in along a chain. Its one named input, `follow`, takes an object or a
- * primitive: a point source then sits in that thing's own space and moves
- * with it, and a sound field turns with it. Settings are edited in place
- * from its face (ui/audio-face.ts), as a light's are.
+ * A GSV's GSV_audio tracks belong to the GSV's import node, beside its
+ * object: they are listed in its pane, and they leave and come back with
+ * the object. An audio file imported on its own is an import node of its
+ * own, with an audio output and no object; its one named input, `follow`,
+ * takes an object or a primitive, which a point source then sits in and a
+ * sound field turns with. A track is a SceneAudio in the scene either way,
+ * and the engine and the GSV export take what the scene holds.
+ *
+ * There is no audio node any more: the track and its settings are what it
+ * was, and an import node is where a track comes from.
  */
-class AudioOp {
-    name = 'audio';
-
-    inputs: Splat[] = [];
-    /** the track this node puts in the scene */
-    output: SceneAudio;
-    scene: Scene;
-    bypassed?: boolean;
-
-    constructor(scene: Scene, output: SceneAudio) {
-        this.scene = scene;
-        this.output = output;
-    }
-
-    get ports(): PortSpec[] {
-        return [{ name: 'follow', label: 'follow', accepts: ['object', 'primitive'], source: (this.output?.follow as object) ?? null }];
-    }
-
-    /** what the graph writes under the node's title */
-    get sourceLabel() {
-        return this.output?.name ?? 'audio';
-    }
-
-    async do() {
-        await this.scene.add(this.output);
-    }
-
-    undo() {
-        this.scene.remove(this.output);
-    }
-
-    destroy() {
-        this.output?.destroy();
-    }
-}
 
 /** file name endings taken as audio */
 const AUDIO_EXTENSIONS = ['.wav', '.mp3', '.ogg', '.oga', '.opus', '.m4a', '.aac', '.flac', '.weba'];
@@ -80,53 +50,79 @@ const kindFor = (channels: number): AudioSettings['kind'] => {
 };
 
 const registerAudioNodes = (events: Events, scene: Scene) => {
-    const tracks = () => (events.invoke('audio.engine')?.tracks ?? []) as SceneAudio[];
-    const history = () => (events.invoke('edit.history') ?? { ops: [], cursor: 0 }) as { ops: EditOp[], cursor: number };
+    const tracks = () => (scene.getElementsByType(ElementType.audio) as unknown[]).filter(t => t instanceof SceneAudio) as SceneAudio[];
+
+    // an import's tracks, kept while its object is out of the scene (the
+    // import node deleted, and maybe undone again)
+    const owned = new Map<object, SceneAudio[]>();
 
     events.function('audio.list', () => tracks());
 
+    /** the tracks an import brought in with its object */
+    events.function('audio.of', (owner: object) => owned.get(owner) ?? []);
+
     /**
-     * An audio node for a track already decoded: named, its segments, its
-     * settings. quiet: as a project or a GSV opens, without taking the
-     * graph's open node.
+     * A track already decoded: named, its segments, its settings, and the
+     * object whose import it came with (null: an audio file on its own,
+     * an import node of its own). open: select its import node.
      */
-    events.function('audio.addNode', (name: string, segments: AudioSegment[], settings?: Partial<AudioSettings>, quiet = false) => {
+    events.function('audio.addTrack', async (name: string, segments: AudioSegment[], settings?: Partial<AudioSettings>, owner: object | null = null, open = false) => {
         const track = new SceneAudio(name, segments, { ...defaultAudioSettings(), ...(settings ?? {}) });
-        const op = new AudioOp(scene, track);
-        const index = history().cursor;
-        events.fire('edit.add', op);
-        if (!quiet) {
-            events.fire('graph.selectIndex', index);
+        track.owner = owner;
+        if (owner) {
+            owned.set(owner, [...(owned.get(owner) ?? []), track]);
+        }
+        if (!owner || (owner as Element).scene) {
+            await scene.add(track);
+        }
+        if (open) {
+            events.fire('graph.selectKey', owner ?? track);
             events.fire('workspace.reveal', 'node');
         }
-        return op;
+        events.fire('edit.changed');
+        return track;
     });
 
-    /** a dropped or imported audio file as an audio node, or null where it does not decode */
+    /** a dropped or imported audio file as an import node, or null where it does not decode */
     events.function('audio.import', async (file: Blob, filename: string) => {
         const buffer = await decodeAudio(file);
         if (!buffer) return null;
         const name = filename.replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '');
         const segment: AudioSegment = { start: 0, duration: buffer.duration, file, name: filename.replace(/^.*[\\/]/, ''), buffer };
-        return events.invoke('audio.addNode', name, [segment], { kind: kindFor(buffer.numberOfChannels), order: 1 });
+        return events.invoke('audio.addTrack', name, [segment], { kind: kindFor(buffer.numberOfChannels), order: 1 }, null, true);
     });
 
-    // the follow input: an object or a primitive, wired from the graph
-    const opFor = (op: EditOp) => (op instanceof AudioOp ? op : null);
-    events.on('graph.connect', (op: EditOp, port: string, source: object) => {
-        const audio = opFor(op);
-        if (!audio || port !== 'follow') return;
+    // an import's tracks go and come back with its object
+    events.on('scene.elementRemoved', (element: Element) => {
+        owned.get(element)?.forEach(track => scene.remove(track));
+    });
+    events.on('scene.elementAdded', (element: Element) => {
+        const list = owned.get(element);
+        if (!list?.length) return;
+        // after the object is in, as the engine and the graph expect
+        Promise.all(list.map(track => scene.add(track))).then(() => events.fire('edit.changed'));
+    });
+
+    // a new project: every track goes
+    events.on('scene.clear', () => {
+        tracks().forEach(track => scene.remove(track));
+        owned.clear();
+    });
+
+    // the follow input of an audio file's import node: an object or a
+    // primitive, wired from the graph
+    events.on('graph.connect', (key: object, port: string, source: object) => {
+        if (!(key instanceof SceneAudio) || port !== 'follow') return;
         if (source instanceof Splat || source instanceof ScenePrimitive) {
-            audio.output.follow = source as unknown as AudioFollow;
-            audio.output.changed();
+            key.follow = source as unknown as AudioFollow;
+            key.changed();
             events.fire('edit.changed');
         }
     });
-    events.on('graph.disconnect', (op: EditOp, port: string) => {
-        const audio = opFor(op);
-        if (!audio || port !== 'follow' || !audio.output.follow) return;
-        audio.output.follow = null;
-        audio.output.changed();
+    events.on('graph.disconnect', (key: object, port: string) => {
+        if (!(key instanceof SceneAudio) || port !== 'follow' || !key.follow) return;
+        key.follow = null;
+        key.changed();
         events.fire('edit.changed');
     });
     events.on('audio.setFollow', (track: SceneAudio, follow: Splat | ScenePrimitive | null) => {
@@ -136,4 +132,4 @@ const registerAudioNodes = (events: Events, scene: Scene) => {
     });
 };
 
-export { AUDIO_EXTENSIONS, AudioOp, decodeAudio, isAudioFile, kindFor, registerAudioNodes };
+export { AUDIO_EXTENSIONS, decodeAudio, isAudioFile, kindFor, registerAudioNodes };

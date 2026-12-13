@@ -1,7 +1,8 @@
 import { Container } from '@playcanvas/pcui';
 
 import { SceneAudio } from '../audio/scene-audio';
-import { AnimTrackEditOp, DatasetOp, PoseOp, EditOp, LightPoseOp, MultiOp, PlacePivotOp, PortSpec, PrimitivePoseOp, SelectOp, SelectStep, ShapeTransformOp, SourceKind, TransformNodeOp, isDatasetInput, principalOp } from '../edit-ops';
+import { isGone } from '../edit-history';
+import { AnimTrackEditOp, DatasetOp, PoseOp, EditOp, isImageNode, LightPoseOp, MultiOp, PlacePivotOp, PortSpec, PrimitivePoseOp, SelectOp, SelectStep, ShapeTransformOp, SourceKind, TransformNodeOp, isDatasetInput, principalOp } from '../edit-ops';
 import { Events } from '../events';
 import { LOOK_LABELS, LOOK_NODES } from '../look/nodes';
 import { SceneCamera } from '../scene-camera';
@@ -36,7 +37,8 @@ import { SELECTION_NODE_LABELS, selectionNodeAddItems, selectionNodeItems } from
  *   double-click a node    move the history cursor there
  *   F / A                  frame selection / frame all
  *   M                      bypass
- *   Delete                 remove from history
+ *   Delete                 remove from history; on an import node, delete
+ *                          it with what it brought in (undoable)
  *
  * The keys apply while the pane has focus, which a click gives it. Ctrl+A is
  * deliberately left alone: it already selects every gaussian.
@@ -135,7 +137,6 @@ const OP_LABELS: Record<string, string> = {
     relight: 'relight',
     primitive: 'primitive',
     primitivePose: 'move primitive',
-    audio: 'audio',
     train: 'train',
     crop: 'crop',
     cleanup: 'cleanup',
@@ -284,6 +285,11 @@ interface NodeModel {
     outLabel?: string;
     /** what a wire dragged out of this node carries, most specific first */
     offers?: Offer[];
+    /**
+     * An import node's audio output, a row under its inputs: the tracks a
+     * GSV brought in beside its object, or an audio file's one track
+     */
+    audio?: SceneAudio[];
     /** what to key a stored position and a selection against */
     key: object;
 }
@@ -299,9 +305,12 @@ interface EdgeModel {
 // input and the output sit level with the title; the named inputs each have a
 // row of their own, so a node grows down with what it takes.
 const nodeH = (node: NodeModel) => {
-    const rows = node.ports?.length ?? 0;
+    const rows = (node.ports?.length ?? 0) + (node.audio?.length ? 1 : 0);
     return rows ? NODE_H + rows * PORT_ROW + PORT_FOOT : NODE_H;
 };
+
+// an import node's audio output: the row after its named inputs
+const audioY = (node: NodeModel) => NODE_H + (node.ports?.length ?? 0) * PORT_ROW + PORT_ROW / 2;
 
 // where a named input sits down the node's left edge, from its top
 const portY = (node: NodeModel, name: string) => {
@@ -352,6 +361,8 @@ class GraphPanel extends Container {
 
     /** a history index asked for before the node existed - see graph.selectIndex */
     private pendingSelect: number | null = null;
+    /** a node asked for by its key - see graph.selectKey */
+    private pendingKey: object | null = null;
 
     constructor(events: Events, args = {}) {
         args = {
@@ -417,6 +428,12 @@ class GraphPanel extends Container {
         // rebuild that can see it.
         events.on('graph.selectIndex', (index: number) => {
             this.pendingSelect = index;
+            this.rebuild();
+        });
+        // the same for a node known by its key: an import node, which has
+        // no history index
+        events.on('graph.selectKey', (key: object) => {
+            this.pendingKey = key;
             this.rebuild();
         });
         events.on('scene.elementAdded', refresh);
@@ -640,7 +657,9 @@ class GraphPanel extends Container {
             // ahead of it are removed or moved and the index shifts
             op: only && only.index !== -1 ? only.key : null,
             splat: only?.splat ?? null,
-            isImport: !!only && only.index === -1 && !!only.splat
+            // an audio file's import node: its track
+            audio: only?.key instanceof SceneAudio ? only.key : null,
+            isImport: !!only && only.index === -1 && (!!only.splat || only.key instanceof SceneAudio)
         });
     }
 
@@ -652,11 +671,46 @@ class GraphPanel extends Container {
         .sort((a, b) => a - b);
     }
 
+    /**
+     * Delete what is selected. An import node - an object's, an audio
+     * file's, a capture's - goes with what it alone brought in: its object
+     * and that object's audio, and the nodes on the object's chain, as one
+     * step undo takes back (RemoveImportOp). A capture's resize, crop and
+     * pose nodes stay, unwired, unless they are selected too; then they go
+     * in the same step. Anything else selected is taken out of the history
+     * as before.
+     */
     private removeSelected() {
-        const indices = this.selectedIndices();
-        if (!indices.length) return;
+        const selected = this.nodes.filter(n => this.selection.has(n.key));
+        const targets: object[] = [];
+        selected.forEach((n) => {
+            if (n.index === -1 && n.splat instanceof Splat) targets.push(n.splat);
+            else if (n.index === -1 && n.key instanceof SceneAudio) targets.push(n.key);
+            else if (n.key instanceof DatasetOp) targets.push(n.key);
+        });
+
+        const goneWith = new Set<object>(targets);
+        const capture = targets.some(t => t instanceof DatasetOp);
+        const hidden: EditOp[] = [];
+        const indices: number[] = [];
+        selected.forEach((n) => {
+            if (n.index === -1 || targets.includes(n.key)) return;
+            const op = n.key as EditOp;
+            // on a deleted object's chain: it goes with the object
+            if (isGone(op, goneWith)) return;
+            // a capture's chain, selected with its import node
+            const camerasOf = op instanceof TransformNodeOp && op.subject instanceof PoseOp;
+            if (capture && (isImageNode(op) || op instanceof PoseOp || camerasOf)) {
+                hidden.push(op);
+                return;
+            }
+            indices.push(n.index);
+        });
+        if (!targets.length && !indices.length) return;
+
         this.setSelection([]);
-        this.events.invoke('edit.removeAt', indices);
+        if (indices.length) this.events.invoke('edit.removeAt', indices.sort((a, b) => a - b));
+        if (targets.length) this.events.fire('edit.removeImports', targets, hidden);
     }
 
     private bypassSelected() {
@@ -711,6 +765,10 @@ class GraphPanel extends Container {
             { ops: EditOp[]; cursor: number };
         const splats = (this.events.invoke('scene.allSplats') ?? []) as Splat[];
 
+        // what deleted import nodes took out: not drawn, and a wire from
+        // one into a node that stays is drawn cut
+        const gone = (this.events.invoke('edit.gone') ?? new Set()) as Set<object>;
+
         // lane key -> the nodes in it, left to right. Insertion order of the
         // map is the row order on screen.
         const lanes = new Map<object | null, NodeModel[]>();
@@ -736,21 +794,43 @@ class GraphPanel extends Container {
 
         splats.forEach((splat) => {
             if (produced.has(splat)) return;
+            const audio = (this.events.invoke('audio.of', splat) ?? []) as SceneAudio[];
             add(splat, {
                 index: -1,
                 kind: 'import',
                 name: splat.name ?? 'object',
                 applied: true,
                 splat,
+                ...(audio.length ? { audio } : {}),
                 key: splat
+            });
+        });
+
+        // An audio file imported on its own is an import node with an audio
+        // output and no object. Its follow input takes an object or a
+        // primitive, which a point source or a sound field moves with.
+        ((this.events.invoke('audio.list') ?? []) as SceneAudio[]).forEach((track) => {
+            if (track.owner) return;
+            add(track, {
+                index: -1,
+                kind: 'import',
+                name: track.name,
+                applied: true,
+                splat: null,
+                terminal: true,
+                audio: [track],
+                ports: [{ name: 'follow', label: 'follow', accepts: ['object', 'primitive'], source: track.follow && !gone.has(track.follow) ? track.follow : null }],
+                key: track
             });
         });
 
         // nodes that consume more than the object they sit on
         const crossLinks: { op: EditOp, node: NodeModel }[] = [];
 
+        const livePorts = (op: EditOp) => portsOf(op)?.map(p => (p.source && gone.has(p.source) ? { ...p, source: null } : p));
+
         ops.forEach((op, i) => {
-            if (isGestureOnly(op)) {
+            if (isGestureOnly(op) || isGone(op, gone)) {
                 return;
             }
 
@@ -769,7 +849,7 @@ class GraphPanel extends Container {
                     applied: i < cursor,
                     splat: sceneOutput,
                     bypassed: !!op.bypassed,
-                    ports: portsOf(op),
+                    ports: livePorts(op),
                     outLabel: (op as any).outputLabel,
                     key: op
                 });
@@ -851,7 +931,7 @@ class GraphPanel extends Container {
                 bypassed: !!op.bypassed,
                 // frozen only when nothing in it can be re-run
                 frozen: steps.length && !select?.mesh ? steps.every(s => !isParametric(s.query)) : undefined,
-                ports: portsOf(op),
+                ports: livePorts(op),
                 outLabel: (op as any).outputLabel,
                 key: op
             });
@@ -968,6 +1048,16 @@ class GraphPanel extends Container {
             this.announce();
         }
 
+        if (this.pendingKey !== null) {
+            const wanted = nodes.find(n => n.key === this.pendingKey);
+            if (wanted) {
+                this.pendingKey = null;
+                this.selection = new Set([wanted.key]);
+                this.nodes = nodes;
+                this.announce();
+            }
+        }
+
         if (this.pendingSelect !== null) {
             const wanted = nodes.find(n => n.index === this.pendingSelect);
             if (wanted) {
@@ -1070,6 +1160,28 @@ class GraphPanel extends Container {
             this.bindPortDrag(outPort, node);
             el.appendChild(outPort);
         }
+        // an import node's audio output, in a row of its own under the inputs
+        if (node.audio?.length) {
+            const y = audioY(node);
+            if (!node.ports) {
+                const rule = document.createElement('div');
+                rule.className = 'gn-port-rule';
+                rule.style.top = `${NODE_H - 1}px`;
+                el.appendChild(rule);
+            }
+            const stud = document.createElement('div');
+            stud.className = 'gn-port gn-port-audio';
+            stud.style.top = `${y - 3}px`;
+            stud.title = node.audio.map(t => t.name).join(', ');
+            el.appendChild(stud);
+
+            const label = document.createElement('div');
+            label.className = 'gn-port-label gn-port-label-out';
+            label.textContent = node.audio.length > 1 ? `audio ×${node.audio.length}` : 'audio';
+            label.style.top = `${y}px`;
+            el.appendChild(label);
+        }
+
         // and what it carries, named the way inputs are: on the title's
         // first line, at the output's side, clear of the name under it
         if (node.outLabel) {
@@ -1523,8 +1635,6 @@ class GraphPanel extends Container {
                     this.events.fire('light.select', node.splat);
                 } else if (node.splat instanceof ScenePrimitive) {
                     this.events.fire('primitive.select', node.splat);
-                } else if (node.splat instanceof SceneAudio) {
-                    // an audio track has nothing to select in the viewport
                 } else if (node.splat) {
                     this.events.fire('selection', node.splat);
                 }

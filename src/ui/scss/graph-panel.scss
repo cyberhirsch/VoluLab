@@ -145,6 +145,13 @@
     right: -3px;
 }
 
+// an import node's audio output: carried to the engine and the GSV export,
+// not wired by hand
+.gn-port-audio {
+    right: -3px;
+    border-color: $ink-5;
+}
+
 // a named input, on the left edge in a row of its own under the title
 .gn-port-named {
     &.gn-port-wired {

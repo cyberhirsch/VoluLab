@@ -5,6 +5,7 @@ import { BoxShape } from './box-shape';
 import { findOutliersAsync } from './cleanup-worker';
 import { GradeParams, gradeMatrix } from './color-grade';
 import { MergeOp } from './combine-ops';
+import { Element } from './element';
 import { composeGrades, toGrade } from './grade-palette';
 import { IndexRanges } from './index-ranges';
 import { Pivot } from './pivot';
@@ -1415,6 +1416,69 @@ class AddSplatOp {
 
     destroy() {
         this.splat.destroy();
+    }
+}
+
+/**
+ * Import nodes deleted from the graph, as one step of the history.
+ *
+ * An import node is not an op - it stands for an object (or an audio
+ * file's track) that was loaded rather than made - so deleting one cannot
+ * take an op out of the history. This op takes the thing out of the scene
+ * instead, and undo puts it back. The nodes on the object's chain stay in
+ * the history, applied to the object while it is out, and the graph does
+ * not draw them: with nothing left to act on they went with it, and undo
+ * brings them back as they were. A capture's import node (a DatasetOp) is
+ * an op, but it is deleted the same way, so it comes back the same way:
+ * hidden, with the resize, crop and pose nodes it fed left standing,
+ * unwired, unless they were selected with it (`hidden`).
+ *
+ * What it removes is in `gone`; the graph, the project save and anything
+ * else that walks the history leaves those out while it is applied.
+ */
+class RemoveImportOp {
+    name = 'removeImport';
+
+    scene: Scene;
+    /** objects and audio files' tracks (scene elements), and capture import ops */
+    targets: object[];
+    /** nodes deleted with them that are not on an object's chain: a capture's chain */
+    hidden: EditOp[];
+    bypassed?: boolean;
+
+    private destroyed = false;
+
+    constructor(scene: Scene, targets: object[], hidden: EditOp[] = []) {
+        this.scene = scene;
+        this.targets = targets;
+        this.hidden = hidden;
+    }
+
+    /** everything it takes out, for whoever leaves it out */
+    get gone(): object[] {
+        return [...this.targets, ...this.hidden];
+    }
+
+    private get elements() {
+        return this.targets.filter(t => t instanceof Element) as Element[];
+    }
+
+    do() {
+        this.elements.forEach(e => this.scene.remove(e));
+    }
+
+    async undo() {
+        for (const e of this.elements) {
+            await this.scene.add(e);
+        }
+    }
+
+    // the history is letting go of it while what it removed is still out:
+    // nothing will put that back
+    destroy() {
+        if (this.destroyed) return;
+        this.destroyed = true;
+        this.elements.forEach(e => !e.scene && e.destroy());
     }
 }
 
@@ -3400,5 +3464,6 @@ export {
     OutputSettings,
     OutputFileType,
     AddSplatOp,
+    RemoveImportOp,
     SplatRenameOp
 };

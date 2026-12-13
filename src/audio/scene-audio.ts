@@ -3,8 +3,8 @@ import { Mat4, Quat, Vec3 } from 'playcanvas';
 import { Element, ElementType } from '../element';
 
 /**
- * An audio track in the scene: the object half of an audio node, the way a
- * ScenePrimitive is the object half of a primitive node.
+ * An audio track in the scene: the audio output of an import node - a GSV's
+ * import node, or the import node of an audio file brought in on its own.
  *
  * A track is one or more segments, each a file the browser decodes on its
  * own, placed on scene time: sample n of a segment plays at
@@ -118,6 +118,13 @@ class SceneAudio extends Element {
 
     /** the object or primitive a point source or a sound field moves with */
     follow: AudioFollow | null = null;
+
+    /**
+     * The object whose import brought the track in (a GSV's GSV_audio), or
+     * null for an audio file imported on its own. The track is an output of
+     * that import node and leaves and comes back with the object.
+     */
+    owner: object | null = null;
 
     /** per segment, the waveform the timeline draws */
     peaks: Float32Array[] = [];

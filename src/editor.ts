@@ -6,7 +6,7 @@ import { CameraAnimTrack } from './camera-poses';
 import { registerCameraViewEvents } from './camera-view';
 import { registerCombineEvents } from './combine';
 import { EditHistory } from './edit-history';
-import { EditOp, SelectMesh, SelectAllOp, SelectNoneOp, SelectInvertOp, SelectOp, SelectMode, HideSelectionOp, UnhideAllOp, DeleteSelectionOp, DeleteNodeOp, TransformNodeOp, TransformSubject, TimeNodeSettings, timeNodeFrom, TrimOp, RetimeOp, LoopOp, FreezeOp, OffsetOp, CameraOp, CleanupOp, CropOp, DatasetCounts, DatasetOp, PoseOp, PoseMatcher, PoseOptions, poseOptionsFrom, ResizeOp, ResizeSettings, DatasetInput, ImageCropSettings, isDatasetInput, isImageNode, DecimateOp, OutputOp, ResetOp, MultiOp, AddSplatOp, AddVoxelsOp, MergeOp, SplitOp, SplitBuilt, VoxeliseOp, TrainOp, TrainSettings, ScopedColorOp, SetLocalFrameOp, SetShBandsOp, DebugViewOp, SetSplatColorAdjustmentOp, defaultCameraSettings, LightOp, LightKind, defaultLightSettings, LightSource, RelightOp, PrimitiveOp } from './edit-ops';
+import { EditOp, SelectMesh, SelectAllOp, SelectNoneOp, SelectInvertOp, SelectOp, SelectMode, HideSelectionOp, UnhideAllOp, DeleteSelectionOp, DeleteNodeOp, TransformNodeOp, TransformSubject, TimeNodeSettings, timeNodeFrom, TrimOp, RetimeOp, LoopOp, FreezeOp, OffsetOp, CameraOp, CleanupOp, CropOp, DatasetCounts, DatasetOp, PoseOp, PoseMatcher, PoseOptions, poseOptionsFrom, ResizeOp, ResizeSettings, DatasetInput, ImageCropSettings, isDatasetInput, isImageNode, DecimateOp, OutputOp, ResetOp, MultiOp, AddSplatOp, RemoveImportOp, AddVoxelsOp, MergeOp, SplitOp, SplitBuilt, VoxeliseOp, TrainOp, TrainSettings, ScopedColorOp, SetLocalFrameOp, SetShBandsOp, DebugViewOp, SetSplatColorAdjustmentOp, defaultCameraSettings, LightOp, LightKind, defaultLightSettings, LightSource, RelightOp, PrimitiveOp } from './edit-ops';
 import { Element, ElementType } from './element';
 import { Events } from './events';
 import { IndexRanges } from './index-ranges';
@@ -93,6 +93,13 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
         if (element.type === ElementType.splat && !editHistory.applying) {
             editHistory.removeForSplat(element as Splat);
         }
+    });
+
+    // Import nodes deleted from the graph: their objects, audio files'
+    // tracks and capture ops, and the capture nodes deleted with them, as
+    // one step that undo takes back (RemoveImportOp)
+    events.on('edit.removeImports', (targets: object[], hidden: EditOp[] = []) => {
+        if (targets.length) editHistory.add(new RemoveImportOp(scene, targets, hidden));
     });
 
     events.function('scene.dirty', () => {

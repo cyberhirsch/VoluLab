@@ -9,6 +9,80 @@ months finds out why before they change it.
 
 ---
 
+## A dropped GSV adds an import node
+
+Dropping (or importing) a .gsv or .npz put the model in the sequence's one
+slot, and the model already there went - with every node on its chain. A
+model played on the GPU needs the sequence only for its first frame: after
+that its object follows the timeline through its own time nodes
+(editor.ts), as a split-off part always did. So `sequence.add` now gives
+it an object of its own beside the others and keeps its source by that
+object (`sequence.sourceOf`, for the project and the GSV export); the
+timeline becomes as long as the longest model. Only a sequence loaded frame
+by frame (a PLY sequence) still takes the slot and replaces the one there.
+
+Every format was checked: ply, compressed ply, splat, sog, spz (and ksplat,
+lcc, the point clouds) were added beside the scene already; gsv and npz now
+are too. Only a project (.vlp, .ssproj) replaces the scene, behind the
+existing prompt, dropped or opened. File > Open takes projects only; File >
+Import adds, and a project picked there opens as one.
+
+The GSV export writes the selected object's model, or the first in the
+scene. The video export now also waits for a GPU-played model's sort when
+the camera stands still, since the sequence no longer hands one back.
+
+Checked with the mira sample twice and a PLY: three objects and three
+import nodes, both models step with the timeline, save and reload keep
+both, and deleting one and undoing brings it back playing.
+
+## Delete removes an import node
+
+Before, Delete with an import node selected in the graph did nothing: the
+graph only removes history ops, an import node is not one, and the graph
+swallowed the key (so the viewport's "delete selected gaussians" did not
+fire either - it still does not).
+
+Now Delete on an import node removes it with what it alone brought in, as
+one step of the history (RemoveImportOp, edit-ops.ts): an object's import
+node takes the object, its audio and every node on its chain; an audio
+file's takes its track; a capture's (photos, a video, a dataset) takes the
+import op, and its resize, crop and pose nodes stay, unwired, unless they
+were selected too, when they go in the same step. Other lanes stay; a wire
+from what went into a node that stays is drawn cut. Anything else selected
+is removed from the history as before.
+
+The step does not take ops out of the history: it takes the object out of
+the scene, and undo puts it back. The chain's nodes stay where they are,
+applied to the object while it is out; the graph does not draw them, and a
+project leaves them and the object out (`edit.gone`, `edit.live` in
+edit-history.ts). So undo and redo are a scene add and remove, and a
+replay goes through the step like any other. While a PLY sequence's object
+is out the sequence keeps it and loads no frames.
+
+- A capture node left unwired still holds its old input underneath: run
+  again by hand, it would use it.
+- An object put back by undo comes back last in the object list.
+
+## Audio comes from the import node
+
+There is no audio node any more (AudioOp is gone). A GSV's GSV_audio
+tracks are an output of the GSV's import node: the node shows an "audio"
+output under its object's, and its pane lists each track with the
+settings the audio node had (offset, gain, mute and solo, kind, position,
+distance, rolloff, follow). The tracks belong to the object
+(`SceneAudio.owner`) and leave and come back with it. An audio file
+imported on its own is an import node too, with an audio output, no
+object, and the `follow` input the audio node had. The engine plays what
+the scene holds as before; the GSV export writes the exported model's own
+tracks and the audio files' tracks, not another model's.
+
+A project stores each track's `owner` (its object's place in the list).
+One saved before this has none: a track with a GSV_audio id goes back to
+the GSV's object - the one it follows, or the only one - and any other
+becomes an audio file's import node. Checked with the mira sample plus a
+stereo and a point track: graph, pane, playback, save and reload, and the
+same project read with the owners stripped.
+
 ## zip64 for lossless GSV files
 
 GSV draft 0.3 allows zip64 in files with `f32` pages and forbids it in

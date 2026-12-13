@@ -3,7 +3,6 @@ import { Mat4 } from 'playcanvas';
 
 import { DataPanel } from './data-panel';
 import { Events } from '../events';
-import { AudioFace } from './audio-face';
 import { BottomToolbar } from './bottom-toolbar';
 import { CameraFace } from './camera-face';
 import { CameraInfoOverlay } from './camera-info-overlay';
@@ -168,8 +167,6 @@ class EditorUI {
         nodePanel.mount('debug', debugFace.dom);
         const primitiveFace = new PrimitiveFace(events);
         nodePanel.mount('primitive', primitiveFace.dom);
-        // an audio node's track: offset, level, kind and where it sounds from
-        nodePanel.mount('audio', new AudioFace(events).dom);
         // the colour controls are a node's parameters now, so they live inside
         // the node pane rather than in a pane of their own
         nodePanel.mount('colour', colorPanel.dom);
