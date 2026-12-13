@@ -1,5 +1,6 @@
 import { ZipReadFileSystem } from '@playcanvas/splat-transform';
 
+import { allocTensors, F32Page, GLOBAL_LEVEL, putDynamicRows, putStaticRows, StaticPage } from './gsv-rows';
 import { checkCodebooks, decodePalette, decodeWebpPage, encodeWebpPages, MotionPage, WebpCodebooks, WebpPageInfo } from './gsv-webp';
 import { TghModel } from './tgh-model';
 import { version } from '../../package.json';
@@ -32,14 +33,7 @@ import { storedZipBlob, ZipEntry } from '../io/write/stored-zip';
  * first in the model, so they are first in the active set.
  */
 
-const GLOBAL_LEVEL = -1;
-
 const STATIC_PAGE = 'static';
-
-// the temporal mean and log temporal std a static gaussian is given in the
-// model: its lifetime falloff over the sequence is 1 to float precision
-const STATIC_T = 0.5;
-const STATIC_LOG_STD_T = Math.log(1e4);
 
 // a global gaussian is static when, over the whole sequence, it moves less
 // than this fraction of its own thinnest extent (one std) ...
@@ -91,15 +85,6 @@ type GsvPage = {
     velMaxs?: number[];
 };
 
-/** A static page's attributes: plain 3D gaussians, rows in file order. */
-type StaticPage = {
-    mean: Float32Array;         // N x 3
-    logScale: Float32Array;     // N x 3
-    rot: Float32Array;          // N x 4, wxyz
-    opacity: Float32Array;      // N, logit
-    sh: Float32Array;           // N x (3 + 3K)
-};
-
 type GsvBlock = {
     level: number;
     segment?: number;
@@ -139,16 +124,6 @@ const requireLittleEndian = () => {
 };
 
 const bytesOf = (a: Float32Array) => new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
-
-/** A page's attributes in the checkpoint's form, rows in file order. */
-type F32Page = {
-    mean: Float32Array;         // N x 4: x, y, z, t
-    logScale: Float32Array;     // N x 4: sx, sy, sz, st
-    rotL: Float32Array;         // N x 4, wxyz
-    rotR: Float32Array;         // N x 4, wxyz
-    opacity: Float32Array;      // N, logit
-    sh: Float32Array;           // N x (3 + 3K): dc, then each rest coefficient's r, g, b
-};
 
 // Morton order of a block's rows: neighbours in space become neighbours in
 // the textures, which WebP compresses better and sorting likes
@@ -564,84 +539,6 @@ const checkGsvMeta = (meta: GsvMeta) => {
     return { pages, K, shStride: 3 + 3 * K, usesWebp };
 };
 
-/** Model tensors for `N` rows, in the form the file's encoding holds. */
-const allocTensors = (N: number, K: number, usesWebp: boolean) => ({
-    xyz: new Float32Array(N * 3),
-    t: new Float32Array(N),
-    scaling: new Float32Array(N * 3),
-    scalingT: new Float32Array(N),
-    rotL: new Float32Array(usesWebp ? 0 : N * 4),
-    rotR: new Float32Array(usesWebp ? 0 : N * 4),
-    rot3: usesWebp ? new Float32Array(N * 4) : undefined,
-    velocity: usesWebp ? new Float32Array(N * 3) : undefined,
-    opacity: new Float32Array(N),
-    featuresDc: new Float32Array(N * 3),
-    featuresRest: new Float32Array(N * K * 3),
-    level: new Int32Array(N),
-    segment: new Int32Array(N)
-});
-
-type GsvTensors = ReturnType<typeof allocTensors>;
-
-/**
- * Rows `from` to `from + count` of a static page into the tensors from
- * row `n` on, as global gaussians that neither move nor fade. `stride` is
- * 4 for a webp page, which decodes four wide (the fourth unused), 3 for f32.
- */
-const putStaticRows = (dst: GsvTensors, n: number, d: StaticPage, from: number, count: number, stride: number, K: number) => {
-    const shStride = 3 + 3 * K;
-    const { xyz, scaling, t, scalingT, rot3, rotL, rotR, opacity, featuresDc, featuresRest, level, segment } = dst;
-    for (let i = from; i < from + count; i++, n++) {
-        xyz.set(d.mean.subarray(i * stride, i * stride + 3), n * 3);
-        scaling.set(d.logScale.subarray(i * stride, i * stride + 3), n * 3);
-        t[n] = STATIC_T;
-        scalingT[n] = STATIC_LOG_STD_T;
-        const w = d.rot[i * 4], x = d.rot[i * 4 + 1], y = d.rot[i * 4 + 2], z = d.rot[i * 4 + 3];
-        if (rot3) {
-            rot3.set(d.rot.subarray(i * 4, i * 4 + 4), n * 4);
-            // velocity stays zero
-        } else {
-            // the quaternion pair whose 4D rotation L(l) R(r) is this
-            // 3D rotation with the time axis left alone
-            rotL[n * 4] = w; rotL[n * 4 + 1] = z; rotL[n * 4 + 2] = -y; rotL[n * 4 + 3] = x;
-            rotR[n * 4] = w; rotR[n * 4 + 1] = z; rotR[n * 4 + 2] = -y; rotR[n * 4 + 3] = -x;
-        }
-        opacity[n] = d.opacity[i];
-        featuresDc.set(d.sh.subarray(i * shStride, i * shStride + 3), n * 3);
-        featuresRest.set(d.sh.subarray(i * shStride + 3, (i + 1) * shStride), n * K * 3);
-        level[n] = GLOBAL_LEVEL;
-        segment[n] = 0;
-    }
-};
-
-/** Rows `from` to `from + count` of a dynamic page into the tensors from row `n` on. */
-const putDynamicRows = (dst: GsvTensors, n: number, d: F32Page | MotionPage, from: number, count: number, K: number, blockLevel: number, blockSegment: number) => {
-    const shStride = 3 + 3 * K;
-    const { xyz, scaling, t, scalingT, rot3, rotL, rotR, velocity, opacity, featuresDc, featuresRest, level, segment } = dst;
-    for (let i = from; i < from + count; i++, n++) {
-        xyz[n * 3] = d.mean[i * 4];
-        xyz[n * 3 + 1] = d.mean[i * 4 + 1];
-        xyz[n * 3 + 2] = d.mean[i * 4 + 2];
-        t[n] = d.mean[i * 4 + 3];
-        scaling[n * 3] = d.logScale[i * 4];
-        scaling[n * 3 + 1] = d.logScale[i * 4 + 1];
-        scaling[n * 3 + 2] = d.logScale[i * 4 + 2];
-        scalingT[n] = d.logScale[i * 4 + 3];
-        if ('rotL' in d) {
-            rotL.set(d.rotL.subarray(i * 4, i * 4 + 4), n * 4);
-            rotR.set(d.rotR.subarray(i * 4, i * 4 + 4), n * 4);
-        } else {
-            rot3.set(d.rot.subarray(i * 4, i * 4 + 4), n * 4);
-            velocity.set(d.velocity.subarray(i * 3, i * 3 + 3), n * 3);
-        }
-        opacity[n] = d.opacity[i];
-        featuresDc.set(d.sh.subarray(i * shStride, i * shStride + 3), n * 3);
-        featuresRest.set(d.sh.subarray(i * shStride + 3, (i + 1) * shStride), n * K * 3);
-        level[n] = blockLevel;
-        segment[n] = blockSegment;
-    }
-};
-
 /** A GSV file as a TGH model. */
 const readGsv = async (blob: Blob): Promise<TghModel> => {
     requireLittleEndian();
@@ -728,16 +625,9 @@ export {
     writeGsv,
     standsStill,
     checkGsvMeta,
-    allocTensors,
-    putStaticRows,
-    putDynamicRows,
     requireLittleEndian,
-    GLOBAL_LEVEL,
     STATIC_PAGE,
     type GsvMeta,
     type GsvPage,
-    type GsvBlock,
-    type GsvTensors,
-    type StaticPage,
-    type F32Page
+    type GsvBlock
 };
