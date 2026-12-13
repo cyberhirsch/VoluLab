@@ -920,6 +920,8 @@
     "tooltip.timeline.total-frames": "Total Frames",
     "tooltip.timeline.smoothness": "Smoothness",
     "tooltip.timeline.loop": "Loop Animation",
+    "tooltip.timeline.audio-mute": "Mute Audio",
+    "tooltip.timeline.audio-volume": "Audio Volume",
 
     "tooltip.scene.solo": "Solo Selected",
     "tooltip.scene.import": "Import Scene",

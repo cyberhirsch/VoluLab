@@ -9,6 +9,40 @@ months finds out why before they change it.
 
 ---
 
+## Audio
+
+### Playback core
+
+Audio plays with the timeline through Web Audio (src/audio/audio-engine.ts).
+While the timeline plays, the audio clock is the master: every update the
+timeline asks 'audio.clock' for the frame the sound being heard belongs to
+and shows that one, so picture follows sound (GSV_audio, format-gsv.md
+10.1). "Heard" is the context's output timestamp, not `currentTime`: what
+the context renders now reaches the speakers some 40-50 ms later, more than
+a frame at 30 fps. Without audio in the scene, or with the context not
+allowed to run yet, the clock is null and the timeline keeps its own.
+
+Each pass through the timeline is scheduled ahead as sample-accurate
+`AudioBufferSourceNode.start(when, offset, duration)` calls; a second before
+a pass ends, the next one is scheduled from frame 0 at the exact context
+time the last one ends, so the wrap joins without a gap. A seek while
+playing (a frame the clock did not give), a scrub let go, or a change of
+the timeline's length or rate, or of a track, drops what is scheduled and
+schedules again from the frame shown. Scrubbing is silent - the ticks fire
+'timeline.scrubbing' - and so is stepping frame by frame. The timeline has
+no reverse or non-1x playback, so there is nothing else to mute.
+
+The timeline's play loop now also takes a frame someone else set while it
+plays as the place to go on from; before, it snapped back to its own count.
+
+Master volume and mute sit at the left of the timeline's settings.
+
+Measured in the browser with a click every second through an analyser: the
+frame shown stayed within one frame of the sound heard (frame = floor of
+the heard time, so the error lies in (-1, 0]).
+
+---
+
 ## Transform nodes on lights, primitives and camera objects
 
 The same transform node goes on a light's, a primitive's or a camera

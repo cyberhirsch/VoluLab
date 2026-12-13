@@ -920,6 +920,8 @@
     "tooltip.timeline.total-frames": "総フレーム数",
     "tooltip.timeline.smoothness": "スムーズさ",
     "tooltip.timeline.loop": "アニメーションをループ",
+    "tooltip.timeline.audio-mute": "オーディオをミュート",
+    "tooltip.timeline.audio-volume": "音量",
 
     "tooltip.scene.solo": "選択をソロ表示",
     "tooltip.scene.import": "シーンをインポート",

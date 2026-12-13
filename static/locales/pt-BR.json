@@ -920,6 +920,8 @@
     "tooltip.timeline.total-frames": "Total de Quadros",
     "tooltip.timeline.smoothness": "Suavidade",
     "tooltip.timeline.loop": "Repetir Animação",
+    "tooltip.timeline.audio-mute": "Silenciar áudio",
+    "tooltip.timeline.audio-volume": "Volume do áudio",
 
     "tooltip.scene.solo": "Solo selecionado",
     "tooltip.scene.import": "Importar Cena",

@@ -920,6 +920,8 @@
     "tooltip.timeline.total-frames": "Всего кадров",
     "tooltip.timeline.smoothness": "Плавность",
     "tooltip.timeline.loop": "Зациклить анимацию",
+    "tooltip.timeline.audio-mute": "Выключить звук",
+    "tooltip.timeline.audio-volume": "Громкость",
 
     "tooltip.scene.solo": "Соло выбранного",
     "tooltip.scene.import": "Импортировать сцену",

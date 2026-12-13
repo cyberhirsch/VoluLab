@@ -920,6 +920,8 @@
     "tooltip.timeline.total-frames": "总帧数",
     "tooltip.timeline.smoothness": "平滑度",
     "tooltip.timeline.loop": "循环动画",
+    "tooltip.timeline.audio-mute": "静音",
+    "tooltip.timeline.audio-volume": "音量",
 
     "tooltip.scene.solo": "独显所选",
     "tooltip.scene.import": "导入场景",

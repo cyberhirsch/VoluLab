@@ -920,6 +920,8 @@
     "tooltip.timeline.total-frames": "Gesamtanzahl der Frames",
     "tooltip.timeline.smoothness": "Weichheit",
     "tooltip.timeline.loop": "Animation wiederholen",
+    "tooltip.timeline.audio-mute": "Audio stumm",
+    "tooltip.timeline.audio-volume": "Lautstärke",
 
     "tooltip.scene.solo": "Auswahl solo anzeigen",
     "tooltip.scene.import": "Szene importieren",

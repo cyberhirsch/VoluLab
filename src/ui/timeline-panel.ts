@@ -6,6 +6,13 @@ import { i18n } from './localization';
 import { Tooltips } from './tooltips';
 import { fieldDefault } from './value-fields';
 
+// a speaker, for the audio mute button; a stroke across it when muted (scss)
+const SPEAKER_SVG = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">' +
+    '<path d="M2 6h3l4-3v10l-4-3H2z" fill="currentColor"/>' +
+    '<path class="waves" d="M11 5.5a3.5 3.5 0 0 1 0 5M12.5 3.5a6 6 0 0 1 0 9" fill="none" stroke="currentColor" stroke-width="1.3"/>' +
+    '<path class="cross" d="M11 5.5l4 5M15 5.5l-4 5" fill="none" stroke="currentColor" stroke-width="1.3"/>' +
+    '</svg>';
+
 class Ticks extends Container {
     constructor(events: Events, tooltips: Tooltips, args = {}) {
         args = {
@@ -219,6 +226,8 @@ class Ticks extends Container {
         workArea.dom.addEventListener('pointerdown', (event: PointerEvent) => {
             if (!scrubbing && event.isPrimary) {
                 scrubbing = true;
+                // scrubbing is silent; the audio goes on from where it is let go
+                events.fire('timeline.scrubbing', true);
                 workArea.dom.setPointerCapture(event.pointerId);
                 events.fire('timeline.setFrame', frameFromOffset(event.offsetX));
             }
@@ -234,6 +243,7 @@ class Ticks extends Container {
             if (scrubbing && event.isPrimary) {
                 workArea.dom.releasePointerCapture(event.pointerId);
                 scrubbing = false;
+                events.fire('timeline.scrubbing', false);
             }
         });
 
@@ -437,9 +447,45 @@ class TimelinePanel extends Container {
             loop.class.add('active');
         }
 
+        // the master volume and mute of the scene's audio (audio-engine.ts)
+
+        const mute = new Button({
+            id: 'audio-mute',
+            class: 'audio-mute'
+        });
+        mute.dom.innerHTML = SPEAKER_SVG;
+
+        mute.on('click', () => {
+            events.fire('audio.setMuted', !events.invoke('audio.muted'));
+        });
+
+        events.on('audio.muted', (muted: boolean) => {
+            mute.class[muted ? 'add' : 'remove']('muted');
+        });
+
+        const volume = document.createElement('input');
+        volume.type = 'range';
+        volume.id = 'audio-volume';
+        volume.min = '0';
+        volume.max = '1.5';
+        volume.step = '0.01';
+        volume.value = String(events.invoke('audio.volume') ?? 1);
+        volume.addEventListener('input', () => {
+            events.fire('audio.setVolume', parseFloat(volume.value));
+        });
+        // the graph and the viewport bind single keys
+        volume.addEventListener('keydown', e => e.stopPropagation());
+        fieldDefault(volume, 1);
+        events.on('audio.volume', (value: number) => {
+            if (parseFloat(volume.value) !== value) volume.value = String(value);
+        });
+        const volumeWrap = new Element({ dom: volume });
+
         const settingsControls = new Container({
             id: 'settings-controls'
         });
+        settingsControls.append(mute);
+        settingsControls.append(volumeWrap);
         settingsControls.append(speed);
         settingsControls.append(frames);
         settingsControls.append(smoothness);
@@ -580,6 +626,8 @@ class TimelinePanel extends Container {
         tooltips.register(frames, () => i18n.t('tooltip.timeline.total-frames'), 'top');
         tooltips.register(smoothness, () => i18n.t('tooltip.timeline.smoothness'), 'top');
         tooltips.register(loop, () => i18n.t('tooltip.timeline.loop'), 'top');
+        tooltips.register(mute, () => i18n.t('tooltip.timeline.audio-mute'), 'top');
+        tooltips.register(volumeWrap, () => i18n.t('tooltip.timeline.audio-volume'), 'top');
     }
 }
 

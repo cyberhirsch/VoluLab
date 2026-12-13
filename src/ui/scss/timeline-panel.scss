@@ -58,6 +58,48 @@
                 gap: 1px;
                 margin-right: 1px;
 
+                > #audio-mute {
+                    width: 28px;
+                    height: 20px;
+                    margin: 0;
+                    padding: 0;
+                    flex-grow: 0;
+                    flex-shrink: 0;
+                    border-radius: 0;
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+
+                    > svg .cross {
+                        display: none;
+                    }
+
+                    &.muted {
+                        color: $error;
+
+                        > svg .waves {
+                            display: none;
+                        }
+
+                        > svg .cross {
+                            display: inline;
+                        }
+                    }
+
+                    &:hover {
+                        color: $ink-7;
+                        cursor: pointer;
+                        box-shadow: none;
+                        border-color: $ink-4;
+                    }
+                }
+
+                > #audio-volume {
+                    width: 64px;
+                    margin: 0 4px 0 0;
+                    accent-color: $clr-hilight;
+                }
+
                 > #speed {
                     margin: 0;
                     width: 80px;

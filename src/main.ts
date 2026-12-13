@@ -1,6 +1,7 @@
 import { WebPCodec, WorkerQueue } from '@playcanvas/splat-transform';
 import { Color, createGraphicsDevice } from 'playcanvas';
 
+import { registerAudioEngine } from './audio/audio-engine';
 import { registerCameraPosesEvents } from './camera-poses';
 import { CommandQueue } from './command-queue';
 import { registerDocEvents } from './doc';
@@ -279,6 +280,7 @@ const main = async () => {
 
     // register events that need scene or other dependencies
     registerEditorEvents(events, editHistory, scene);
+    registerAudioEngine(events, scene);
     registerKeyframeParams();
     registerKeyframeDriver(events);
     registerMotionNodes(events, scene, editorUI.canvasContainer.dom);
