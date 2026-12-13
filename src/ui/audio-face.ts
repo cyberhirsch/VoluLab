@@ -2,14 +2,14 @@ import { Container } from '@playcanvas/pcui';
 
 import { i18n } from './localization';
 import { fieldDefault } from './value-fields';
-import { AudioOp } from '../audio/audio-nodes';
 import { AUDIO_KINDS, AudioKind, SceneAudio } from '../audio/scene-audio';
 import { Events } from '../events';
 import { ScenePrimitive } from '../scene-primitive';
 import { Splat } from '../splat';
 
 /**
- * The audio node's face, mounted in the node pane like a primitive's.
+ * One audio track's face, shown in the pane of the import node the track
+ * is an output of - one per track of a GSV, or the one of an audio file.
  *
  * Where the track sits on the timeline (its offset, in seconds or in
  * frames - the same number twice), how loud it plays, mute and solo, and
@@ -20,8 +20,9 @@ import { Splat } from '../splat';
  */
 class AudioFace extends Container {
     private events: Events;
-    private op: AudioOp | null = null;
+    private bound: SceneAudio | null = null;
 
+    private head: HTMLElement;
     private info: HTMLElement;
     private offsetSeconds: HTMLInputElement;
     private offsetFrames: HTMLInputElement;
@@ -41,26 +42,18 @@ class AudioFace extends Container {
     constructor(events: Events, args = {}) {
         args = {
             ...args,
-            id: 'audio-face'
+            class: 'audio-face'
         };
 
         super(args);
 
         this.events = events;
 
-        // the node pane holds elements, not instances - the binding has to
-        // travel with the dom
-        (this.dom as any).bindNode = (op: AudioOp | null) => {
-            this.op = op;
-            this.readOp();
-        };
-
         const section = document.createElement('div');
         section.className = 'tf-section';
-        const head = document.createElement('div');
-        head.className = 'tf-heading';
-        head.textContent = i18n.t('audio.group');
-        section.appendChild(head);
+        this.head = document.createElement('div');
+        this.head.className = 'tf-heading';
+        section.appendChild(this.head);
         this.dom.appendChild(section);
 
         this.info = document.createElement('div');
@@ -226,8 +219,14 @@ class AudioFace extends Container {
         events.on('timeline.frameRate', () => this.readOp());
     }
 
+    /** show and edit this track */
+    bindTrack(track: SceneAudio | null) {
+        this.bound = track;
+        this.readOp();
+    }
+
     private get track() {
-        return this.op?.output ?? null;
+        return this.bound;
     }
 
     private get frameRate() {
@@ -240,6 +239,7 @@ class AudioFace extends Container {
         if (!track) return;
         const s = track.settings;
         const segments = track.segments.length;
+        this.head.textContent = `${i18n.t('audio.group')} · ${track.name}`;
         this.info.textContent = i18n.t('audio.info', {
             duration: track.duration.toFixed(2),
             channels: track.channels,

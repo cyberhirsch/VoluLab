@@ -1,6 +1,6 @@
 import { Mat4, path, Quat, Vec3 } from 'playcanvas';
 
-import { AUDIO_EXTENSIONS, AudioOp, isAudioFile } from './audio/audio-nodes';
+import { AUDIO_EXTENSIONS, isAudioFile } from './audio/audio-nodes';
 import { readGsvAudio, writeGsvAudio } from './audio/gsv-audio';
 import { SceneAudio } from './audio/scene-audio';
 import { CreateDropHandler } from './drop-handler';
@@ -340,18 +340,18 @@ const initFileHandler = (scene: Scene, events: Events, dropTarget: HTMLElement) 
         });
     };
 
-    // A GSV's audio tracks (GSV_audio) as audio nodes. A point source or a
-    // sound field follows the model, whose space is the file's; a plain
-    // track plays as it is.
+    // A GSV's audio tracks (GSV_audio): audio outputs of the GSV's import
+    // node, owned by its object. A point source or a sound field follows
+    // the model, whose space is the file's; a plain track plays as it is.
     const importGsvAudio = async (blob: Blob) => {
         const { tracks, skipped } = await readGsvAudio(blob);
         if (!tracks.length && !skipped.length) return;
         await events.invoke('plysequence.setFrameAsync', 0);
         const splat = events.invoke('sequence.splat') as Splat | null;
-        tracks.forEach(({ name, settings, segments }) => {
-            const op = events.invoke('audio.addNode', name, segments, settings, true) as AudioOp;
-            if (splat && op?.output.spatial) events.fire('audio.setFollow', op.output, splat);
-        });
+        for (const { name, settings, segments } of tracks) {
+            const track = await events.invoke('audio.addTrack', name, segments, settings, splat) as SceneAudio;
+            if (splat && track?.spatial) events.fire('audio.setFollow', track, splat);
+        }
         if (skipped.length) {
             await events.invoke('showPopup', {
                 type: 'info',
@@ -473,9 +473,11 @@ const initFileHandler = (scene: Scene, events: Events, dropTarget: HTMLElement) 
 
         events.fire('startSpinner');
         try {
-            // the scene's audio as GSV_audio tracks; positions go from scene
-            // space into the file's, which is the model's own
-            const tracks = (events.invoke('audio.list') ?? []) as SceneAudio[];
+            // the audio outputs of the model's import node and of the audio
+            // files' own import nodes, as GSV_audio tracks (another model's
+            // tracks stay with it); positions go from scene space into the
+            // file's, which is the model's own
+            const tracks = ((events.invoke('audio.list') ?? []) as SceneAudio[]).filter(t => !t.owner || t.owner === splat);
             const toFile = splat ? new Mat4().copy(splat.entity.getWorldTransform()).invert() : null;
             const audio = tracks.length ? await writeGsvAudio(tracks, { followed: splat, toFile }) : null;
             const blob = await writeGsv(source.model, {
@@ -698,7 +700,7 @@ const initFileHandler = (scene: Scene, events: Events, dropTarget: HTMLElement) 
                         }
                     }
                 } else if (isAudioFile(filename)) {
-                    // an audio file: an audio node, played with the timeline
+                    // an audio file: an import node with an audio output, played with the timeline
                     const contents = files[i].contents ?? await (await fetch(files[i].url)).blob();
                     events.fire('startSpinner');
                     try {

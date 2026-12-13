@@ -1,7 +1,7 @@
 import { ZipFileSystem, ZipReadFileSystem } from '@playcanvas/splat-transform';
 import { Vec3 } from 'playcanvas';
 
-import { AudioOp, decodeAudio } from './audio/audio-nodes';
+import { decodeAudio } from './audio/audio-nodes';
 import { AudioSegment, SceneAudio } from './audio/scene-audio';
 import { combineOutputs, placeholderSplat, readMadeRows, restoreCombine, storeCombine, storeMadeRows, type MadeRows } from './doc-combine';
 import { restoreDatasets, storeDatasets } from './doc-datasets';
@@ -355,9 +355,18 @@ const registerDocEvents = (scene: Scene, events: Events) => {
                 }
             }
 
-            // audio nodes, from the files they were stored with, following
-            // what they followed - an object or a primitive, by its place in its list
+            // audio tracks, from the files they were stored with, following
+            // what they followed - an object or a primitive, by its place in
+            // its list - and back on the import node they came with: the
+            // object at `owner`, or none for an audio file of its own.
+            // A project from before import nodes held audio has no owner:
+            // a track read from a GSV (it has a GSV_audio id) goes back to
+            // the GSV's object - the one it follows, or the only one there
+            // is - and any other is an audio file's import node.
             if (Array.isArray(document.audio)) {
+                const fromGsv = (s: Splat) => s && events.invoke('sequence.splat') === s &&
+                    (events.invoke('sequence.source') as TghFrameSource | null)?.origin?.format === 'gsv';
+                const gsvSplats = loaded.filter(fromGsv);
                 for (const stored of document.audio) {
                     const segments: AudioSegment[] = [];
                     for (const seg of stored?.segments ?? []) {
@@ -371,13 +380,19 @@ const registerDocEvents = (scene: Scene, events: Events) => {
                             buffer
                         });
                     }
-                    const op = events.invoke('audio.addNode', stored?.name ?? 'audio', segments, undefined, true) as AudioOp;
-                    op.output.docDeserialize(stored);
                     const follow = typeof stored.follow?.splat === 'number' ? loaded[stored.follow.splat] :
                         (typeof stored.follow?.primitive === 'number' ? primitiveOps[stored.follow.primitive]?.output : null);
-                    if (follow) events.fire('audio.setFollow', op.output, follow);
-                    if (Array.isArray(stored.pos) && stored.pos.length === 2 && stored.pos.every(Number.isFinite)) {
-                        events.fire('graph.setPosition', op, { x: stored.pos[0], y: stored.pos[1] });
+                    let owner: Splat | null = null;
+                    if (typeof stored.owner === 'number') {
+                        owner = loaded[stored.owner] ?? null;
+                    } else if (typeof stored.settings?.id === 'string') {
+                        owner = follow instanceof Splat && fromGsv(follow) ? follow : (gsvSplats.length === 1 ? gsvSplats[0] : null);
+                    }
+                    const track = await events.invoke('audio.addTrack', stored?.name ?? 'audio', segments, undefined, owner) as SceneAudio;
+                    track.docDeserialize(stored);
+                    if (follow) events.fire('audio.setFollow', track, follow);
+                    if (!owner && Array.isArray(stored.pos) && stored.pos.length === 2 && stored.pos.every(Number.isFinite)) {
+                        events.fire('graph.setPosition', track, { x: stored.pos[0], y: stored.pos[1] });
                     }
                 }
                 events.fire('edit.changed');
@@ -818,17 +833,19 @@ const registerDocEvents = (scene: Scene, events: Events) => {
                 // the boxes, spheres and cylinders
                 primitives: primitives.map(p => ({ ...p.docSerialize(), ...subjectTransforms.base(p) })),
 
-                // the audio tracks: settings, the segments' files (audio_<i>_<k>.<ext>)
-                // and the object or primitive each follows
+                // the audio tracks: settings, the segments' files (audio_<i>_<k>.<ext>),
+                // the object or primitive each follows, and the object whose
+                // import node it is an output of (none: an audio file's own)
                 audio: audioTracks.map((track, i) => {
-                    const op = allOps.find(o => o instanceof AudioOp && o.output === track);
-                    const pos = op ? events.invoke('graph.position', op) as { x: number, y: number } | null : null;
+                    const owner = splats.indexOf(track.owner as Splat);
+                    const pos = owner < 0 ? events.invoke('graph.position', track) as { x: number, y: number } | null : null;
                     const splat = splats.indexOf(track.follow as unknown as Splat);
                     const primitive = primitives.indexOf(track.follow as unknown as ScenePrimitive);
                     const stored = track.docSerialize();
                     return {
                         ...stored,
                         segments: stored.segments.map((seg, k) => ({ ...seg, file: audioEntry(track, i, k) })),
+                        ...(owner >= 0 ? { owner } : {}),
                         ...(splat >= 0 ? { follow: { splat } } : (primitive >= 0 ? { follow: { primitive } } : {})),
                         ...(pos ? { pos: [pos.x, pos.y] } : {})
                     };

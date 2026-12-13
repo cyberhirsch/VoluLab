@@ -135,7 +135,6 @@ const OP_LABELS: Record<string, string> = {
     relight: 'relight',
     primitive: 'primitive',
     primitivePose: 'move primitive',
-    audio: 'audio',
     train: 'train',
     crop: 'crop',
     cleanup: 'cleanup',
@@ -284,6 +283,11 @@ interface NodeModel {
     outLabel?: string;
     /** what a wire dragged out of this node carries, most specific first */
     offers?: Offer[];
+    /**
+     * An import node's audio output, a row under its inputs: the tracks a
+     * GSV brought in beside its object, or an audio file's one track
+     */
+    audio?: SceneAudio[];
     /** what to key a stored position and a selection against */
     key: object;
 }
@@ -299,9 +303,12 @@ interface EdgeModel {
 // input and the output sit level with the title; the named inputs each have a
 // row of their own, so a node grows down with what it takes.
 const nodeH = (node: NodeModel) => {
-    const rows = node.ports?.length ?? 0;
+    const rows = (node.ports?.length ?? 0) + (node.audio?.length ? 1 : 0);
     return rows ? NODE_H + rows * PORT_ROW + PORT_FOOT : NODE_H;
 };
+
+// an import node's audio output: the row after its named inputs
+const audioY = (node: NodeModel) => NODE_H + (node.ports?.length ?? 0) * PORT_ROW + PORT_ROW / 2;
 
 // where a named input sits down the node's left edge, from its top
 const portY = (node: NodeModel, name: string) => {
@@ -352,6 +359,8 @@ class GraphPanel extends Container {
 
     /** a history index asked for before the node existed - see graph.selectIndex */
     private pendingSelect: number | null = null;
+    /** a node asked for by its key - see graph.selectKey */
+    private pendingKey: object | null = null;
 
     constructor(events: Events, args = {}) {
         args = {
@@ -417,6 +426,12 @@ class GraphPanel extends Container {
         // rebuild that can see it.
         events.on('graph.selectIndex', (index: number) => {
             this.pendingSelect = index;
+            this.rebuild();
+        });
+        // the same for a node known by its key: an import node, which has
+        // no history index
+        events.on('graph.selectKey', (key: object) => {
+            this.pendingKey = key;
             this.rebuild();
         });
         events.on('scene.elementAdded', refresh);
@@ -640,7 +655,9 @@ class GraphPanel extends Container {
             // ahead of it are removed or moved and the index shifts
             op: only && only.index !== -1 ? only.key : null,
             splat: only?.splat ?? null,
-            isImport: !!only && only.index === -1 && !!only.splat
+            // an audio file's import node: its track
+            audio: only?.key instanceof SceneAudio ? only.key : null,
+            isImport: !!only && only.index === -1 && (!!only.splat || only.key instanceof SceneAudio)
         });
     }
 
@@ -736,13 +753,33 @@ class GraphPanel extends Container {
 
         splats.forEach((splat) => {
             if (produced.has(splat)) return;
+            const audio = (this.events.invoke('audio.of', splat) ?? []) as SceneAudio[];
             add(splat, {
                 index: -1,
                 kind: 'import',
                 name: splat.name ?? 'object',
                 applied: true,
                 splat,
+                ...(audio.length ? { audio } : {}),
                 key: splat
+            });
+        });
+
+        // An audio file imported on its own is an import node with an audio
+        // output and no object. Its follow input takes an object or a
+        // primitive, which a point source or a sound field moves with.
+        ((this.events.invoke('audio.list') ?? []) as SceneAudio[]).forEach((track) => {
+            if (track.owner) return;
+            add(track, {
+                index: -1,
+                kind: 'import',
+                name: track.name,
+                applied: true,
+                splat: null,
+                terminal: true,
+                audio: [track],
+                ports: [{ name: 'follow', label: 'follow', accepts: ['object', 'primitive'], source: (track.follow as object) ?? null }],
+                key: track
             });
         });
 
@@ -968,6 +1005,16 @@ class GraphPanel extends Container {
             this.announce();
         }
 
+        if (this.pendingKey !== null) {
+            const wanted = nodes.find(n => n.key === this.pendingKey);
+            if (wanted) {
+                this.pendingKey = null;
+                this.selection = new Set([wanted.key]);
+                this.nodes = nodes;
+                this.announce();
+            }
+        }
+
         if (this.pendingSelect !== null) {
             const wanted = nodes.find(n => n.index === this.pendingSelect);
             if (wanted) {
@@ -1070,6 +1117,28 @@ class GraphPanel extends Container {
             this.bindPortDrag(outPort, node);
             el.appendChild(outPort);
         }
+        // an import node's audio output, in a row of its own under the inputs
+        if (node.audio?.length) {
+            const y = audioY(node);
+            if (!node.ports) {
+                const rule = document.createElement('div');
+                rule.className = 'gn-port-rule';
+                rule.style.top = `${NODE_H - 1}px`;
+                el.appendChild(rule);
+            }
+            const stud = document.createElement('div');
+            stud.className = 'gn-port gn-port-audio';
+            stud.style.top = `${y - 3}px`;
+            stud.title = node.audio.map(t => t.name).join(', ');
+            el.appendChild(stud);
+
+            const label = document.createElement('div');
+            label.className = 'gn-port-label gn-port-label-out';
+            label.textContent = node.audio.length > 1 ? `audio ×${node.audio.length}` : 'audio';
+            label.style.top = `${y}px`;
+            el.appendChild(label);
+        }
+
         // and what it carries, named the way inputs are: on the title's
         // first line, at the output's side, clear of the name under it
         if (node.outLabel) {
@@ -1523,8 +1592,6 @@ class GraphPanel extends Container {
                     this.events.fire('light.select', node.splat);
                 } else if (node.splat instanceof ScenePrimitive) {
                     this.events.fire('primitive.select', node.splat);
-                } else if (node.splat instanceof SceneAudio) {
-                    // an audio track has nothing to select in the viewport
                 } else if (node.splat) {
                     this.events.fire('selection', node.splat);
                 }

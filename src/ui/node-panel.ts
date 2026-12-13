@@ -1,6 +1,7 @@
 import { Container } from '@playcanvas/pcui';
 import { Mat4, Quat, Vec3 } from 'playcanvas';
 
+import { AudioFace } from './audio-face';
 import { buildCombineFace } from './combine-panel';
 import { buildInspectNode, registerViewerBadge } from './inspect-panel';
 import { addKeyControls } from './keyframe-ui';
@@ -8,7 +9,7 @@ import { i18n } from './localization';
 import { buildMotionNode, PanelKit } from './motion-node-panel';
 import { buildSelectionNodeFace } from './select-nodes-face';
 import { fieldDefault } from './value-fields';
-import { AudioOp } from '../audio/audio-nodes';
+import { SceneAudio } from '../audio/scene-audio';
 import { AddVoxelsOp, CameraOp, LightOp, PrimitiveOp, RelightOp, CleanupOp, CropOp, DatasetOp, PoseOp, ResizeOp, DebugViewOp, DecimateOp, DeleteNodeOp, EditOp, EntityTransformOp, TransformNodeOp, TimeOp, TrimOp, OffsetOp, FreezeOp, LoopOp, RetimeOp, OutputFileType, OutputOp, ScopedColorOp, SelectMode, SelectOp, SetShBandsOp, SplatRenameOp, SplitOp, SplatsTransformOp, StateOp, TrainOp, VoxeliseOp, placedBy, principalOp } from '../edit-ops';
 import { Events } from '../events';
 import { isInspectOp } from '../inspect-ops';
@@ -64,6 +65,10 @@ class NodePanel extends Container {
 
     /** set when the graph has an import node open - its settings are the object */
     private importSplat: Splat | null = null;
+    /** set when the graph has an audio file's import node open */
+    private importAudio: SceneAudio | null = null;
+    /** a face per track an import node lists, kept while the track lives */
+    private audioFaces = new WeakMap<SceneAudio, AudioFace>();
 
     constructor(events: Events, args = {}) {
         args = {
@@ -89,11 +94,12 @@ class NodePanel extends Container {
         this.empty.textContent = 'no node selected';
         this.dom.appendChild(this.empty);
 
-        events.on('graph.selected', (selected: { index: number | null, op?: EditOp | null, splat: Splat | null, isImport: boolean }) => {
+        events.on('graph.selected', (selected: { index: number | null, op?: EditOp | null, splat: Splat | null, audio?: SceneAudio | null, isImport: boolean }) => {
             const index = selected?.index ?? null;
             const ops = (this.events.invoke('edit.history') as { ops: EditOp[] })?.ops;
             this.selected = selected?.op ?? (index !== null ? ops?.[index] ?? null : null);
             this.importSplat = selected?.isImport ? selected.splat : null;
+            this.importAudio = selected?.isImport ? selected.audio ?? null : null;
             this.rebuild();
         });
         events.on('splat.name', () => this.rebuild());
@@ -132,7 +138,7 @@ class NodePanel extends Container {
         // over what is being typed - "0." read back as "0". The same node in
         // the same face needs nothing done.
         const current = this.currentOp();
-        const same = !this.importSplat && current && this.shown &&
+        const same = !this.importSplat && !this.importAudio && current && this.shown &&
             principalOp(current.op) === this.shown.op && this.shown.panel.parentElement === this.body;
         if (same) {
             return;
@@ -141,7 +147,7 @@ class NodePanel extends Container {
         // Anything else that rebuilds while a field is being typed in keeps
         // the field's focus and what was typed.
         const active = document.activeElement;
-        const typing = active instanceof HTMLInputElement && [...this.mounts.values()].some(el => el.contains(active)) ? active : null;
+        const typing = active instanceof HTMLInputElement && (this.body.contains(active) || [...this.mounts.values()].some(el => el.contains(active))) ? active : null;
         const typed = typing?.value;
         try {
             this.build();
@@ -154,7 +160,7 @@ class NodePanel extends Container {
 
         const op = current ? principalOp(current.op) : null;
         const panel = [...this.mounts.values()].find(el => el.parentElement === this.body);
-        const inPlace = op instanceof LightOp || op instanceof CameraOp || op instanceof RelightOp || op instanceof PrimitiveOp || op instanceof DebugViewOp || op instanceof AudioOp;
+        const inPlace = op instanceof LightOp || op instanceof CameraOp || op instanceof RelightOp || op instanceof PrimitiveOp || op instanceof DebugViewOp;
         this.shown = panel && inPlace ? { op, panel } : null;
     }
 
@@ -167,6 +173,12 @@ class NodePanel extends Container {
         if (this.importSplat) {
             this.empty.hidden = true;
             this.buildImport(this.importSplat);
+            return;
+        }
+
+        if (this.importAudio) {
+            this.empty.hidden = true;
+            this.buildAudioImport(this.importAudio);
             return;
         }
 
@@ -351,16 +363,6 @@ class NodePanel extends Container {
 
         if (op instanceof DebugViewOp) {
             const panel = this.mounts.get('debug');
-            if (panel) {
-                this.empty.hidden = true;
-                (panel as any).bindNode?.(op, index);
-                this.body.appendChild(panel);
-                return;
-            }
-        }
-
-        if (op instanceof AudioOp) {
-            const panel = this.mounts.get('audio');
             if (panel) {
                 this.empty.hidden = true;
                 (panel as any).bindNode?.(op, index);
@@ -1265,6 +1267,26 @@ class NodePanel extends Container {
         this.stat('selected', (splat.numSelected ?? 0).toLocaleString());
         this.stat('hidden', (splat.numLocked ?? 0).toLocaleString());
         this.stat('deleted', (splat.numDeleted ?? 0).toLocaleString());
+
+        // the audio output: the tracks the import brought in with the object
+        const tracks = (this.events.invoke('audio.of', splat) ?? []) as SceneAudio[];
+        tracks.forEach(track => this.body.appendChild(this.audioFace(track)));
+    }
+
+    /** an audio file's import node: its name and its one track */
+    private buildAudioImport(track: SceneAudio) {
+        this.stat('name', track.name);
+        this.body.appendChild(this.audioFace(track));
+    }
+
+    private audioFace(track: SceneAudio) {
+        let face = this.audioFaces.get(track);
+        if (!face) {
+            face = new AudioFace(this.events);
+            this.audioFaces.set(track, face);
+        }
+        face.bindTrack(track);
+        return face.dom;
     }
 
     /**

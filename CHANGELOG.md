@@ -9,6 +9,26 @@ months finds out why before they change it.
 
 ---
 
+## Audio comes from the import node
+
+There is no audio node any more (AudioOp is gone). A GSV's GSV_audio
+tracks are an output of the GSV's import node: the node shows an "audio"
+output under its object's, and its pane lists each track with the
+settings the audio node had (offset, gain, mute and solo, kind, position,
+distance, rolloff, follow). The tracks belong to the object
+(`SceneAudio.owner`) and leave and come back with it. An audio file
+imported on its own is an import node too, with an audio output, no
+object, and the `follow` input the audio node had. The engine plays what
+the scene holds as before; the GSV export writes the exported model's own
+tracks and the audio files' tracks, not another model's.
+
+A project stores each track's `owner` (its object's place in the list).
+One saved before this has none: a track with a GSV_audio id goes back to
+the GSV's object - the one it follows, or the only one - and any other
+becomes an audio file's import node. Checked with the mira sample plus a
+stereo and a point track: graph, pane, playback, save and reload, and the
+same project read with the owners stripped.
+
 ## zip64 for lossless GSV files
 
 GSV draft 0.3 allows zip64 in files with `f32` pages and forbids it in
