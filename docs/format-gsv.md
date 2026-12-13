@@ -1,6 +1,6 @@
 # GSV: Gaussian Splat Video
 
-Draft 0.1. A file format for 4D Gaussian splats; extension `.gsv`.
+Draft 0.2. A file format for 4D Gaussian splats; extension `.gsv`.
 
 ## 1. Purpose
 
@@ -33,7 +33,8 @@ Goals, in priority order:
 
 Non-goals for version 1: deformation-network representations (HexPlane
 4DGS), polynomial motion (Spacetime Gaussians), time-varying spherical
-harmonics, audio. Section 10 notes where extensions would go.
+harmonics. Section 10 notes where extensions would go; audio is one,
+`GSV_audio` (10.1).
 
 ## 2. Terms
 
@@ -59,6 +60,7 @@ scene.gsv
 ├── static/…             page files of the static set (optional)
 ├── p0000/…              page files
 ├── p0001/…
+├── audio/…              audio tracks, GSV_audio (optional)
 └── …
 ```
 
@@ -514,8 +516,109 @@ Reserved names for later versions:
   (as in Yang et al.'s 4DGS).
 - `GSV_motion_poly`: polynomial motion and rotation per primitive (Spacetime
   Gaussians), to bring `.splatv` content in.
-- `GSV_audio`: a synchronised audio track.
 - `GSV_spz`: SPZ in place of WebP for the dynamic attributes.
+
+### 10.1 `GSV_audio`: audio tracks
+
+Any number of audio tracks, played in sync with the splats. A file with
+audio lists `GSV_audio` in `extensionsUsed`, never in `extensionsRequired`:
+a reader that does not know it shows the splats in silence.
+
+**Codecs.** A track is one or more stored entries under `audio/`, each a
+complete file a browser can decode on its own:
+
+| Codec | Container | Use |
+|---|---|---|
+| Opus | Ogg (`.opus`) | SHOULD: the default, 48 kHz |
+| AAC-LC | MP4 (`.m4a`) | MAY: for players that lack Opus |
+| FLAC | `.flac` | MAY: lossless masters |
+| PCM | WAV (`.wav`) | MAY: lossless masters, short clips |
+
+A track MAY carry the same audio in more than one codec as `alternatives`;
+a player picks the first it can decode.
+
+**Kinds.**
+
+- `stereo` (or `mono`): plain channels, not placed in the scene.
+- `ambisonic`: a sound field, order 1 to 3, ACN channel order with SN3D
+  normalisation (AmbiX). It is oriented in file space and turns with the
+  scene's `transform` and with any transform the viewer applies to the
+  scene.
+- `point`: a mono source at a position in file space, fixed or keyed over
+  time, rendered with the player's spatialiser (HRTF on headphones). It
+  moves with the scene like a primitive does.
+
+**Timing.** Scene time in seconds is `t · duration` (section 8). Sample `n`
+of a track plays at scene time `offset + n / sampleRate`; `offset` may be
+negative (audio that starts before the splats) or positive. When a track
+has several `segments`, each segment's `start` places it the same way, and
+segments MUST NOT overlap. A player:
+
+- uses the audio clock as the master during normal playback and derives
+  `t` from it, so picture follows sound, never the other way round;
+- mutes, or plays scrub audio, while scrubbing and during reverse or
+  non-1× playback;
+- treats the scene's own time nodes (retime, loop, trim) as applying to
+  audio too, when it applies them to the splats.
+
+**Streaming.** A long track is split into `segments` of a few seconds to a
+minute, each an independent file, so a player fetches audio for the same
+time window as the pages it fetches (section 9). A short track is one
+segment.
+
+```jsonc
+"audio": {
+  "tracks": [
+    {
+      "id": "main",
+      "label": "Room mix",
+      "language": "de",            // BCP 47, optional
+      "kind": "stereo",
+      "default": true,             // at most one per kind
+      "channels": 2,
+      "sampleRate": 48000,
+      "offset": 0.0,               // seconds of scene time
+      "gain": 1.0,                 // linear, optional
+      "segments": [
+        { "file": "audio/main_000.opus", "start": 0.0,  "duration": 30.0 },
+        { "file": "audio/main_001.opus", "start": 30.0, "duration": 12.5 }
+      ],
+      "alternatives": [
+        { "codec": "aac", "segments": [ { "file": "audio/main_000.m4a", "start": 0.0, "duration": 42.5 } ] }
+      ]
+    },
+    {
+      "id": "field",
+      "kind": "ambisonic",
+      "order": 1,                  // 4 channels
+      "channels": 4,
+      "sampleRate": 48000,
+      "segments": [ { "file": "audio/field.opus", "start": 0.0, "duration": 42.5 } ]
+    },
+    {
+      "id": "voice",
+      "kind": "point",
+      "channels": 1,
+      "sampleRate": 48000,
+      "position": [0.2, -1.6, 0.0],          // file space, fixed
+      // or keyed: [[time, x, y, z], ...] in scene seconds, linear between
+      "path": [[0.0, 0.2, -1.6, 0.0], [12.0, 1.1, -1.6, 0.4]],
+      "refDistance": 1.0,                     // Web Audio distance model
+      "rolloff": 1.0,
+      "segments": [ { "file": "audio/voice.opus", "start": 3.0, "duration": 20.0 } ]
+    }
+  ]
+}
+```
+
+Rules:
+
+- `codec` is implied by the file extension and MAY be stated; `channels`
+  and `sampleRate` MUST match the files.
+- `position` and `path` are in file space and go through `transform` like
+  primitive positions; `path` wins over `position`.
+- An Opus segment SHOULD start with full pre-skip handling, so that
+  segments join without a gap or a click.
 
 ## 11. Conformance
 
@@ -571,5 +674,9 @@ any static format, PLY, SOG, SPZ or glTF.
   `timeScale` codebook - with `t` exact the worst change drops to 0.26.
   Primitives whose temporal std is a small fraction of a frame might store
   their frame index instead.
+- **Audio on Safari.** Safari decodes Opus in Ogg only from recent
+  versions; until that is general, a writer that wants every browser
+  covered adds an AAC alternative (10.1), at the cost of storing the
+  sound twice.
 - **Relation to MPEG GSC.** If MPEG's dynamic call ends up favouring a
   primitive like this one, GSV should map onto it rather than compete.
