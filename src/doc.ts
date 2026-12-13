@@ -171,11 +171,8 @@ const registerDocEvents = (scene: Scene, events: Events) => {
 
         const source = new TghFrameSource(model, frames, scene, motion.name ?? name ?? 'model');
         source.origin = { blob, format };
-        events.fire('sequence.setSource', source);
-        // the timeline may have asked for the first frame already, in which
-        // case this waits for it and has nothing left to load
-        await events.invoke('plysequence.setFrameAsync', 0);
-        const splat = events.invoke('sequence.splat') as Splat | null;
+        // played on the GPU: an object of its own, beside the others
+        const splat = await events.invoke('sequence.add', source) as Splat | null;
         if (!splat) {
             throw new Error(`'${motion.file}' did not load`);
         }
@@ -364,8 +361,7 @@ const registerDocEvents = (scene: Scene, events: Events) => {
             // the GSV's object - the one it follows, or the only one there
             // is - and any other is an audio file's import node.
             if (Array.isArray(document.audio)) {
-                const fromGsv = (s: Splat) => s && events.invoke('sequence.splat') === s &&
-                    (events.invoke('sequence.source') as TghFrameSource | null)?.origin?.format === 'gsv';
+                const fromGsv = (s: Splat) => (events.invoke('sequence.sourceOf', s) as TghFrameSource | null)?.origin?.format === 'gsv';
                 const gsvSplats = loaded.filter(fromGsv);
                 for (const stored of document.audio) {
                     const segments: AudioSegment[] = [];
@@ -619,10 +615,9 @@ const registerDocEvents = (scene: Scene, events: Events) => {
             // A 4D model playing on the GPU is stored as the file it was read
             // from. Where that file is not at hand the object is stored as
             // it always was: a still of the frame shown.
-            const sequenceSource = events.invoke('sequence.source');
-            const sequenceSplat = events.invoke('sequence.splat') as Splat | null;
             const motions = splats.map((s) => {
-                const source = s === sequenceSplat && sequenceSource instanceof TghFrameSource ? sequenceSource : null;
+                const played = events.invoke('sequence.sourceOf', s);
+                const source = played instanceof TghFrameSource ? played : null;
                 return source?.origin && s.motion && s.splatData.numSplats === source.model.numSplats ? source : null;
             });
             // Where a node stands in the history and in the graph, stored

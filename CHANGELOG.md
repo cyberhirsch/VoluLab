@@ -9,6 +9,32 @@ months finds out why before they change it.
 
 ---
 
+## A dropped GSV adds an import node
+
+Dropping (or importing) a .gsv or .npz put the model in the sequence's one
+slot, and the model already there went - with every node on its chain. A
+model played on the GPU needs the sequence only for its first frame: after
+that its object follows the timeline through its own time nodes
+(editor.ts), as a split-off part always did. So `sequence.add` now gives
+it an object of its own beside the others and keeps its source by that
+object (`sequence.sourceOf`, for the project and the GSV export); the
+timeline becomes as long as the longest model. Only a sequence loaded frame
+by frame (a PLY sequence) still takes the slot and replaces the one there.
+
+Every format was checked: ply, compressed ply, splat, sog, spz (and ksplat,
+lcc, the point clouds) were added beside the scene already; gsv and npz now
+are too. Only a project (.vlp, .ssproj) replaces the scene, behind the
+existing prompt, dropped or opened. File > Open takes projects only; File >
+Import adds, and a project picked there opens as one.
+
+The GSV export writes the selected object's model, or the first in the
+scene. The video export now also waits for a GPU-played model's sort when
+the camera stands still, since the sequence no longer hands one back.
+
+Checked with the mira sample twice and a PLY: three objects and three
+import nodes, both models step with the timeline, save and reload keep
+both, and deleting one and undoing brings it back playing.
+
 ## Delete removes an import node
 
 Before, Delete with an import node selected in the graph did nothing: the

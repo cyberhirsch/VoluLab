@@ -343,11 +343,9 @@ const initFileHandler = (scene: Scene, events: Events, dropTarget: HTMLElement) 
     // A GSV's audio tracks (GSV_audio): audio outputs of the GSV's import
     // node, owned by its object. A point source or a sound field follows
     // the model, whose space is the file's; a plain track plays as it is.
-    const importGsvAudio = async (blob: Blob) => {
+    const importGsvAudio = async (blob: Blob, splat: Splat | null) => {
         const { tracks, skipped } = await readGsvAudio(blob);
         if (!tracks.length && !skipped.length) return;
-        await events.invoke('plysequence.setFrameAsync', 0);
-        const splat = events.invoke('sequence.splat') as Splat | null;
         for (const { name, settings, segments } of tracks) {
             const track = await events.invoke('audio.addTrack', name, segments, settings, splat) as SceneAudio;
             if (splat && track?.spatial) events.fire('audio.setFollow', track, splat);
@@ -363,7 +361,8 @@ const initFileHandler = (scene: Scene, events: Events, dropTarget: HTMLElement) 
 
     // import a TGH volumetric video checkpoint: the model is held in memory
     // and evaluated per frame by a TghFrameSource, so the whole sequence
-    // plays from this one file
+    // plays from this one file. Played on the GPU, it is an object (and an
+    // import node) beside what the scene has already, like a PLY.
     const importTghModel = async (file: ImportFile) => {
         events.fire('startSpinner');
         try {
@@ -394,13 +393,12 @@ const initFileHandler = (scene: Scene, events: Events, dropTarget: HTMLElement) 
             const source = new TghFrameSource(model, frames, scene, name);
             // kept for the project, which stores the model as this file
             source.origin = { blob, format };
-            events.fire('sequence.setSource', source);
+            const splat = await events.invoke('sequence.add', source) as Splat | null;
             if (model.meta.fps) {
                 events.fire('timeline.setFrameRate', model.meta.fps);
             }
-            showFirstFrame(events);
             if (format === 'gsv') {
-                await importGsvAudio(blob);
+                await importGsvAudio(blob, splat);
             }
         } catch (error) {
             await showLoadError(error.message ?? error, file.filename);
@@ -411,9 +409,16 @@ const initFileHandler = (scene: Scene, events: Events, dropTarget: HTMLElement) 
 
     // a TGH model playing as the sequence can be written out whole, as a
     // Gaussian Splat Video - lossless, so it loads back as the same model
+    // the selected object's model, or else the first in the scene, with
+    // the object it plays in
     const playingTgh = () => {
-        const source = events.invoke('sequence.source');
-        return source instanceof TghFrameSource ? source : null;
+        const sourceOf = (s: Splat | null) => {
+            const source = events.invoke('sequence.sourceOf', s);
+            return source instanceof TghFrameSource ? source : null;
+        };
+        const selected = events.invoke('selection') as Splat | null;
+        const splat = sourceOf(selected) ? selected : ((events.invoke('scene.allSplats') ?? []) as Splat[]).find(sourceOf) ?? null;
+        return splat ? { source: sourceOf(splat), splat } : null;
     };
 
     events.function('tgh.canExportGsv', () => !!playingTgh());
@@ -422,8 +427,9 @@ const initFileHandler = (scene: Scene, events: Events, dropTarget: HTMLElement) 
     // mortonOrder: false keeps the model's row order (webp), for comparing;
     // staticSet: false keeps the gaussians that stand still dynamic
     events.function('tgh.exportGsv', async (encoding: 'f32' | 'webp' = 'webp', mortonOrder = true, staticSet = true) => {
-        const source = playingTgh();
-        if (!source) return;
+        const playing = playingTgh();
+        if (!playing) return;
+        const { source } = playing;
 
         // the compact encoding clusters the SH palette on the GPU
         const device = (scene.graphicsDevice as any).wgpu as GPUDevice | undefined;
@@ -444,7 +450,7 @@ const initFileHandler = (scene: Scene, events: Events, dropTarget: HTMLElement) 
         // rather than written as the frame that happens to be shown.
         // (Rows have to be the model's: a model conditioned per frame on the
         // CPU has other rows, and no motion channels to show.)
-        const splat = events.invoke('sequence.splat') as Splat | null;
+        const splat = playing.splat;
         const debug = splat && splat.splatData.numSplats === source.model.numSplats ? splat.debugShown : null;
         if (debug?.channel === 'falloff') {
             await events.invoke('showPopup', {
