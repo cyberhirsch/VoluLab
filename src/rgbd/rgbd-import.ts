@@ -111,6 +111,24 @@ const registerRgbdEvents = (events: Events, scene: Scene) => {
 
     events.function('rgbd.sourceOf', sourceOf);
 
+    /**
+     * A points node's source, telling its panel and its node in the graph
+     * when a frame fails, comes back, or has nothing in it - a frame that
+     * did not come in used to leave only a console line.
+     */
+    const sourceFor = (op: RgbdPointsOp, name: string) => {
+        const source = new RgbdFrameSource(scene, op, name);
+        source.onChange = () => {
+            const status = source.error ? `${i18n.t('rgbd.frame-failed')}: ${source.error.slice(0, 80)}` : undefined;
+            if (status !== op.status) {
+                op.status = status;
+                events.fire('dataset.statusChanged', op);
+            }
+            events.fire('rgbd.changed', op);
+        };
+        return source;
+    };
+
     // what the first frames of a video say about it, for checking the detection
     events.function('rgbd.sniff', (file: Blob) => sniffPackedVideo(file));
 
@@ -166,7 +184,7 @@ const registerRgbdEvents = (events: Events, scene: Scene) => {
             if (from.info?.hasConfidence) op.connect('confidence', from);
         }
         const name = from?.sourceName ?? i18n.t('rgbd.points');
-        const source = new RgbdFrameSource(scene, op, name);
+        const source = sourceFor(op, name);
         if (from?.info && op.settings.mode === 'frames' && from.info.fps > 0) {
             events.fire('timeline.setFrameRate', from.info.fps);
         }
@@ -205,7 +223,7 @@ const registerRgbdEvents = (events: Events, scene: Scene) => {
     // and its points node, with the object it made, stored as the frame it showed
     events.function('rgbd.adoptPoints', (op: RgbdPointsOp, splat: Splat) => {
         op.output = splat;
-        const source = new RgbdFrameSource(scene, op, splat.name);
+        const source = sourceFor(op, splat.name);
         return events.invoke('sequence.adopt', splat, source);
     });
 

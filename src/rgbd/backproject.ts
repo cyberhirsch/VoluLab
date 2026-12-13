@@ -93,7 +93,8 @@ const intrinsicsAt = (k: RgbdIntrinsics, width: number, height: number): RgbdInt
     return { fx: k.fx * sx, fy: k.fy * sy, cx: (k.cx + 0.5) * sx - 0.5, cy: (k.cy + 0.5) * sy - 0.5, width, height };
 };
 
-type BackprojectStats = { kept: number, clipped: number, edges: number, lowConfidence: number, minDepth: number, maxDepth: number };
+/** what one frame came to: kept, and dropped by why, out of the pixels sampled */
+type BackprojectStats = { sampled: number, kept: number, noDepth: number, clipped: number, edges: number, lowConfidence: number, minDepth: number, maxDepth: number };
 
 /**
  * Back-project one frame into `out`. `isotropic` gives round gaussians
@@ -114,7 +115,7 @@ const backproject = (frame: RgbdFrame, intrinsics: RgbdIntrinsics, settings: Rgb
     const pose = settings.usePoses ? frame.pose : null;
     // minDepth / maxDepth: the depth the frame holds, before near and far,
     // so the panel can show what range there is to clip
-    const stats: BackprojectStats = { kept: 0, clipped: 0, edges: 0, lowConfidence: 0, minDepth: Infinity, maxDepth: 0 };
+    const stats: BackprojectStats = { sampled: 0, kept: 0, noDepth: 0, clipped: 0, edges: 0, lowConfidence: 0, minDepth: Infinity, maxDepth: 0 };
 
     // the pose: rotation as a matrix (for points) and a quaternion (for gaussians)
     const m = pose ?? [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
@@ -129,12 +130,17 @@ const backproject = (frame: RgbdFrame, intrinsics: RgbdIntrinsics, settings: Rgb
         for (let u = 0; u < width; u += stride) {
             const i = row + u;
             const d = depth[i];
+            stats.sampled++;
             if (d > 0) {
                 if (d < stats.minDepth) stats.minDepth = d;
                 if (d > stats.maxDepth) stats.maxDepth = d;
             }
-            if (!(d > 0) || outside(d)) {
-                if (d > 0) stats.clipped++;
+            if (!(d > 0)) {
+                stats.noDepth++;
+                continue;
+            }
+            if (outside(d)) {
+                stats.clipped++;
                 continue;
             }
             if (confidence && confidence[i] < minConfidence) {

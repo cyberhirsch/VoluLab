@@ -152,6 +152,16 @@ const main = async () => {
         powerPreference: 'high-performance'
     });
     console.info(`graphics device: ${graphicsDevice.deviceType}`);
+    // A lost device (a GPU reset, or WebGPU taken away for too much work at
+    // once) leaves the viewport drawing nothing, with no other sign: say so.
+    // WebGL2 gets its context back by itself; WebGPU does not
+    let lostShown = false;
+    graphicsDevice.on('devicelost', () => {
+        console.error('graphics device lost');
+        if (lostShown || !graphicsDevice.isWebGPU) return;
+        lostShown = true;
+        events.invoke('showPopup', { type: 'error', header: i18n.t('popup.device-lost-header'), message: i18n.t('popup.device-lost') });
+    });
     events.fire('graphicsDevice.created', graphicsDevice.deviceType);
 
     const overrides = [

@@ -27,6 +27,10 @@ interface FrameSource {
     // RGB-D recording) rather than in the one slot: each has an object
     // of its own, as a model played on the GPU does.
     readonly beside?: boolean;
+
+    // A frame of a beside source did not come in or could not be shown:
+    // the source says so where the user looks (its node's panel)
+    failed?(error: unknown): void;
 }
 
 /** a source loaded frame by frame into an object of its own, beside the others */
@@ -192,6 +196,7 @@ const registerSequenceEvents = (events: Events, scene: Scene) => {
                 await events.invoke('edit.reapplyAll', [player.splat]);
             } catch (error) {
                 console.error(error);
+                player.source.failed?.(error);
             } finally {
                 player.loading = null;
                 if (player.next !== -1) {

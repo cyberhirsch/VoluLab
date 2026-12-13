@@ -142,17 +142,31 @@ const buildRgbdPointsFace = (events: Events, op: RgbdPointsOp): HTMLElement => {
     const info = source?.reader?.info ?? null;
 
     ui.heading(t('points-heading'));
-    if (!op.depthOp) ui.note(t('needs-depth'));
+    if (!op.depthOp) {
+        ui.note(t('needs-depth'));
+    } else if (!op.depthOp.reader) {
+        // wired, but its import node could not read the recording
+        ui.note(t('depth-unread'));
+    }
+    const stats = source?.stats;
     if (source?.progress !== null && source?.progress !== undefined) {
         ui.stat(t('fusing'), `${Math.round(source.progress * 100)}%`);
-    } else if (source?.stats.gaussians) {
+    } else if (stats?.read) {
+        // shown even when the frame kept nothing: a blank object says why below
         ui.stat(t('last'), s.mode === 'fused' ?
-            `${source.stats.gaussians.toLocaleString()} ${t('gaussians')}, ${Math.round(source.stats.decodeMs)} ms` :
-            `${source.stats.gaussians.toLocaleString()} ${t('gaussians')}, ${t('decode')} ${Math.round(source.stats.decodeMs)} ms, ${t('build')} ${Math.round(source.stats.buildMs)} ms`);
+            `${stats.gaussians.toLocaleString()} ${t('gaussians')}, ${Math.round(stats.decodeMs)} ms` :
+            `${stats.gaussians.toLocaleString()} ${t('gaussians')}, ${t('decode')} ${Math.round(stats.decodeMs)} ms, ${t('build')} ${Math.round(stats.buildMs)} ms`);
     }
+    if (source?.error) ui.note(`${t('frame-failed')}: ${source.error}`);
     // the depth the shown frame holds: near and far only cut inside it
-    if (s.mode === 'frames' && source?.stats.maxDepth > 0) {
-        ui.stat(t('depth-in-frame'), `${source.stats.minDepth.toFixed(2)} - ${source.stats.maxDepth.toFixed(2)} m`);
+    if (s.mode === 'frames' && stats?.maxDepth > 0) {
+        ui.stat(t('depth-in-frame'), `${stats.minDepth.toFixed(2)} - ${stats.maxDepth.toFixed(2)} m`);
+    }
+    // a frame that kept nothing, and what took it
+    if (s.mode === 'frames' && stats?.read && !stats.gaussians && stats.sampled) {
+        if (stats.noDepth === stats.sampled) ui.note(t('no-depth-found'));
+        else if (stats.clipped && stats.clipped >= stats.sampled - stats.noDepth - stats.edges - stats.lowConfidence) ui.note(t('all-clipped'));
+        else ui.note(t('all-dropped'));
     }
 
     ui.choice(t('mode'), 'mode', [{ value: 'frames', label: t('mode-frames') }, { value: 'fused', label: t('mode-fused') }]);

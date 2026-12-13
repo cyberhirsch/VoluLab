@@ -9,6 +9,31 @@ months finds out why before they change it.
 
 ---
 
+## Points node: a frame that fails or keeps nothing says so
+
+A report of a points node showing nothing - no gaussians, and no "last
+frame" line in its panel - could not be reproduced (WebGL2 in the pane,
+WebGPU in Brave through Playwright, the small test videos and a
+2160x1440 one, stride 1, size 5.8, restored projects). What it showed is
+that every way to get there was silent: a frame that threw (decode,
+back-projection, the swap) left a console line only and the old frame on
+screen; a frame that kept nothing hid the "last" line, since it was only
+shown for a non-zero count; the panel was built before the first frame
+came in and not again; and a lost WebGPU device (once seen here as a
+crashed tab at 1.5M gaussians, size 5.8) leaves the viewport blank.
+
+Now the source keeps the last error and what each frame dropped (no
+depth, near/far, edge, confidence, out of the pixels sampled); the panel
+is rebuilt when that changes in kind (first frame, failure, recovery,
+empty frame), not for every frame, so playing does not rebuild it; the
+"last" line shows from the first frame on, zero included, with a note
+saying what took everything (no depth: check layout and encoding; near
+and far; edge and confidence); an import node that could not read its
+recording is named on the points node; a failed frame is the node's
+status in the graph; a lost WebGPU device is a popup.
+
+---
+
 ## Points node: shape, size, and no clipping by default
 
 A depth pixel used to become a thin disc facing the recording camera

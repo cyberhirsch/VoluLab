@@ -17,6 +17,25 @@ type RgbdOrigin =
     { kind: 'video', name: string, file: Blob, meta?: { name: string, data: Blob } } |
     { kind: 'r3d', name: string, blob: Blob };
 
+/** what a points node's last frame came to, for its panel */
+type RgbdFrameStats = {
+    read: boolean;
+    decodeMs: number;
+    buildMs: number;
+    gaussians: number;
+    sampled: number;
+    noDepth: number;
+    clipped: number;
+    edges: number;
+    lowConfidence: number;
+    minDepth: number;
+    maxDepth: number;
+};
+
+const emptyStats = (): RgbdFrameStats => ({
+    read: false, decodeMs: 0, buildMs: 0, gaussians: 0, sampled: 0, noDepth: 0, clipped: 0, edges: 0, lowConfidence: 0, minDepth: 0, maxDepth: 0
+});
+
 /** how many decoded frames are kept, the one shown and the ones around it */
 const CACHE_FRAMES = 4;
 
@@ -38,10 +57,22 @@ class RgbdFrameSource implements FrameSource {
     reader: RgbdReader | null;
     name: string;
 
-    /** decode and conversion times of the last frame, ms, and what it kept */
-    stats = { decodeMs: 0, buildMs: 0, gaussians: 0, edges: 0, minDepth: 0, maxDepth: 0 };
+    /**
+     * The last frame: decode and conversion times, ms, what it kept and
+     * what it dropped, and why. `read` is false until a frame is in.
+     */
+    stats: RgbdFrameStats = emptyStats();
     /** fused mode: how far the fuse is, 0..1, while it runs */
     progress: number | null = null;
+    /** why the last frame did not come in; null when it did */
+    error: string | null = null;
+    /**
+     * Called when what the panel shows of it changes in kind: the first
+     * frame in, a frame failing or coming back, a frame with nothing in
+     * it. Not for every frame, so playing does not rebuild the panel.
+     */
+    onChange: (() => void) | null = null;
+    private shown = '';
 
     private scene: Scene;
     private rotation = new Quat().setFromEulerAngles(0, 0, 180);
@@ -112,12 +143,12 @@ class RgbdFrameSource implements FrameSource {
         const points = new PointBuffer();
         const result = backproject(frame, this.reader.info.intrinsics, this.settings, points);
         this.stats = {
+            ...result,
+            read: true,
             decodeMs: t1 - t0,
             buildMs: performance.now() - t1,
             gaussians: points.count,
-            edges: result.edges,
-            minDepth: Number.isFinite(result.minDepth) ? result.minDepth : 0,
-            maxDepth: result.maxDepth
+            minDepth: Number.isFinite(result.minDepth) ? result.minDepth : 0
         };
         return points;
     }
@@ -142,16 +173,40 @@ class RgbdFrameSource implements FrameSource {
         }
         this.progress = null;
         const points = fuser.build(s.size);
-        this.stats = { decodeMs: performance.now() - t0, buildMs: 0, gaussians: points.count, edges: 0, minDepth: 0, maxDepth: 0 };
+        this.stats = { ...emptyStats(), read: true, decodeMs: performance.now() - t0, gaussians: points.count };
         this.fused = { key, points };
         return points;
     }
 
     async getFrame(index: number): Promise<FrameData> {
-        // nothing wired into depth: an empty object, waiting for a wire
-        const points = !this.reader ? new PointBuffer() :
-            (this.settings.mode === 'fused' ? await this.fusedPoints() : await this.framePoints(index));
-        return { asset: this.asset(points), rotation: this.rotation };
+        try {
+            // nothing wired into depth: an empty object, waiting for a wire
+            const points = !this.reader ? new PointBuffer() :
+                (this.settings.mode === 'fused' ? await this.fusedPoints() : await this.framePoints(index));
+            const data = { asset: this.asset(points), rotation: this.rotation };
+            this.error = null;
+            this.changed();
+            return data;
+        } catch (error) {
+            this.progress = null;
+            this.failed(error);
+            throw error;
+        }
+    }
+
+    /** a frame did not come in, or could not be shown: said in the panel, not only the console */
+    failed(error: unknown) {
+        this.error = String((error as Error)?.message ?? error) || 'error';
+        this.changed();
+    }
+
+    // tell the panel when what it shows changes in kind
+    private changed() {
+        const s = this.stats;
+        const shown = JSON.stringify([this.error, !!this.reader, s.read, s.gaussians > 0, s.maxDepth > 0]);
+        if (shown === this.shown) return;
+        this.shown = shown;
+        this.onChange?.();
     }
 
     destroy() {
@@ -162,4 +217,4 @@ class RgbdFrameSource implements FrameSource {
     }
 }
 
-export { RgbdFrameSource, type RgbdOrigin };
+export { RgbdFrameSource, type RgbdFrameStats, type RgbdOrigin };
