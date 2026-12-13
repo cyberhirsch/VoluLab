@@ -9,6 +9,141 @@ months finds out why before they change it.
 
 ---
 
+## Audio
+
+### Playback core
+
+Audio plays with the timeline through Web Audio (src/audio/audio-engine.ts).
+While the timeline plays, the audio clock is the master: every update the
+timeline asks 'audio.clock' for the frame the sound being heard belongs to
+and shows that one, so picture follows sound (GSV_audio, format-gsv.md
+10.1). "Heard" is the context's output timestamp, not `currentTime`: what
+the context renders now reaches the speakers some 40-50 ms later, more than
+a frame at 30 fps. Without audio in the scene, or with the context not
+allowed to run yet, the clock is null and the timeline keeps its own.
+
+Each pass through the timeline is scheduled ahead as sample-accurate
+`AudioBufferSourceNode.start(when, offset, duration)` calls; a second before
+a pass ends, the next one is scheduled from frame 0 at the exact context
+time the last one ends, so the wrap joins without a gap. A seek while
+playing (a frame the clock did not give), a scrub let go, or a change of
+the timeline's length or rate, or of a track, drops what is scheduled and
+schedules again from the frame shown. Scrubbing is silent - the ticks fire
+'timeline.scrubbing' - and so is stepping frame by frame. The timeline has
+no reverse or non-1x playback, so there is nothing else to mute.
+
+The timeline's play loop now also takes a frame someone else set while it
+plays as the place to go on from; before, it snapped back to its own count.
+
+Master volume and mute sit at the left of the timeline's settings.
+
+Measured in the browser with a click every second through an analyser: the
+frame shown stayed within one frame of the sound heard (frame = floor of
+the heard time, so the error lies in (-1, 0]).
+
+### Audio nodes
+
+Dropping or importing an audio file (wav, mp3, ogg/opus, m4a/aac, flac)
+makes an audio node (src/audio/audio-nodes.ts): like a primitive node it
+makes the thing it stands for, a SceneAudio track, and takes nothing in
+along a chain. Its face sets the offset in seconds or frames (one number
+shown twice), gain, mute and solo, and the kind: stereo, mono, ambisonic,
+or point with a position, reference distance and rolloff. A point source
+or a sound field can follow an object or a primitive - its `follow` input
+in the graph, or the list on its face - and its position is then in that
+thing's own space. Files are decoded at 48 kHz whatever the output runs at,
+so a track keeps one rate from import to GSV.
+
+A waveform strip under the timeline's ticks draws every track where it
+plays, dimmed when muted or silenced by a solo; a press on it scrubs.
+
+Projects store each segment's file as it came (audio_<i>_<k>.<ext>), the
+settings, and what the track follows by its place in the object or
+primitive list. Checked by saving a project with a point source following a
+box and opening it again: settings, follow and waveform come back.
+
+Time nodes: VoluLab's trim, retime, loop, freeze and offset nodes sit on one
+object's chain and change which of that object's frames a timeline frame
+shows; there is no time node for the scene as a whole. Audio therefore plays
+on the timeline's own time - its frame rate, length and wrap, which are the
+scene's - and an object's time nodes do not move it, even when a track
+follows that object. A track's own offset is how it is placed.
+
+### GSV_audio read
+
+Opening a .gsv whose meta.json has `audio` makes an audio node per track
+(src/audio/gsv-audio.ts). Each track takes the first of its codings - its
+own segments, then each of its `alternatives` - whose every segment this
+browser decodes; decoding is the test, since `canPlayType` only ever says
+"maybe". A track none of whose codings decode is left out, and a popup
+says which. Point sources and sound fields follow the model, whose space is
+the file's, so `position`, `path` and the field's orientation are taken as
+the file has them and go with whatever transform the model gets. `path`
+keys are scene seconds. The GSV reader holds the whole file in memory, so
+segments are read whole rather than by time window.
+
+Checked with the mira sample and two tracks added: a stereo track whose
+first coding is not audio at all and whose WAV alternative is in two
+segments, and a point source on a keyed path.
+
+### GSV_audio write
+
+The GSV export writes the scene's audio nodes as `GSV_audio` tracks, and
+lists the extension in `extensionsUsed` only, so a reader without it shows
+the splats in silence. Mono and stereo are encoded to Opus with WebCodecs'
+`AudioEncoder` and muxed into Ogg by a small muxer of our own
+(src/audio/audio-encode.ts: pages, lacing, CRC, OpusHead with the encoder's
+pre-skip, and an end granule that cuts the padding off), since the Ogg
+libraries around are not MIT or BSD. The input runs on in silence past the
+end so the packets cover every sample after the pre-skip. Where the
+browser has no Opus encoder, and for a sound field's four channels (Opus
+above two channels needs mapping family 2, which WebCodecs does not
+offer), the track is WAV. Tracks are cut into 30-second segments.
+
+Muted tracks, and those another track's solo silences, are left out: the
+file holds what is heard. Point positions and paths go from scene space
+into the file's (the inverse of the model's world transform) unless the
+track follows the model, and a sound field not following it is turned into
+file space the same way (first order, which turns as a vector does).
+
+Checked by writing a lossless GSV of a small model with a 70 s stereo
+click track (three Opus segments), a point source and a four-channel field
+(WAV), then opening it: every segment decodes to exactly its length, and
+all 70 clicks land 2 samples after the second across the segment joins -
+the same 2 samples the detection threshold gives on the original.
+
+The spec (format-gsv.md 10.1) is clarified where the work showed gaps: a
+sound field's X, Y and Z are along file space's axes; an ambisonic track
+in Opus uses mapping family 2, so a browser writer stores it as WAV or
+FLAC; `path` times are scene seconds; and what the pre-skip and the last
+granule do for a segment's exact length.
+
+### Point sources and ambisonics
+
+A point source plays through a `PannerNode` with HRTF and the inverse
+distance model (its reference distance and rolloff from the node), placed
+every update where its position - or its keyed path at the heard scene
+time - lands in the scene: through the transform of what it follows, an
+object's world transform or a primitive's position and turn (not its size).
+The Web Audio listener is the viewport camera: its position, forward (-z)
+and up. Positions glide over 15 ms, since a jump of a panner clicks.
+
+An ambisonic track goes through a first-order virtual-speaker decoder: the
+eight corners of a cube, each fed W + sqrt(3) (d . [X Y Z]) over sqrt(8)
+(max-rE weights for SN3D) and each an HRTF panner one unit from the
+listener. The speakers turn with what the track follows, and the camera's
+turn is the listener's, so the field stays put in the scene as the view
+turns. Higher orders play their first four channels, which are the first
+order exactly; a proper second- and third-order decode is left out.
+
+Measured with noise through an analyser per ear, camera fixed: a point
+source two units to the camera's right is 7.4 dB louder in the right ear,
+to its left 5.5 dB louder in the left; a first-order plane wave from the
+right 2.9 dB right, from the left 5.5 dB left; the same field following a
+box turned 180 degrees comes from the left.
+
+---
+
 ## Transform nodes on lights, primitives and camera objects
 
 The same transform node goes on a light's, a primitive's or a camera

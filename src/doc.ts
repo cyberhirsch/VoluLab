@@ -1,6 +1,8 @@
 import { ZipFileSystem, ZipReadFileSystem } from '@playcanvas/splat-transform';
 import { Vec3 } from 'playcanvas';
 
+import { AudioOp, decodeAudio } from './audio/audio-nodes';
+import { AudioSegment, SceneAudio } from './audio/scene-audio';
 import { combineOutputs, placeholderSplat, readMadeRows, restoreCombine, storeCombine, storeMadeRows, type MadeRows } from './doc-combine';
 import { restoreDatasets, storeDatasets } from './doc-datasets';
 import { restoreInspectNode, storeInspectNodes } from './doc-inspect';
@@ -110,6 +112,12 @@ class FileSelector {
         };
     }
 }
+
+// where a project keeps an audio segment's file: by track and segment, with the file's own ending
+const audioEntry = (track: SceneAudio, i: number, k: number) => {
+    const ext = /\.[a-z0-9]{1,5}$/i.exec(track.segments[k].name)?.[0].toLowerCase() ?? '.bin';
+    return `audio_${i}_${k}${ext}`;
+};
 
 const registerDocEvents = (scene: Scene, events: Events) => {
     // construct the file selector
@@ -347,6 +355,34 @@ const registerDocEvents = (scene: Scene, events: Events) => {
                 }
             }
 
+            // audio nodes, from the files they were stored with, following
+            // what they followed - an object or a primitive, by its place in its list
+            if (Array.isArray(document.audio)) {
+                for (const stored of document.audio) {
+                    const segments: AudioSegment[] = [];
+                    for (const seg of stored?.segments ?? []) {
+                        const file = new Blob([await readEntry(zipFs, seg.file) as BlobPart]);
+                        const buffer = await decodeAudio(file);
+                        segments.push({
+                            start: Number(seg.start) || 0,
+                            duration: buffer?.duration ?? (Number(seg.duration) || 0),
+                            file,
+                            name: String(seg.name ?? seg.file),
+                            buffer
+                        });
+                    }
+                    const op = events.invoke('audio.addNode', stored?.name ?? 'audio', segments, undefined, true) as AudioOp;
+                    op.output.docDeserialize(stored);
+                    const follow = typeof stored.follow?.splat === 'number' ? loaded[stored.follow.splat] :
+                        (typeof stored.follow?.primitive === 'number' ? primitiveOps[stored.follow.primitive]?.output : null);
+                    if (follow) events.fire('audio.setFollow', op.output, follow);
+                    if (Array.isArray(stored.pos) && stored.pos.length === 2 && stored.pos.every(Number.isFinite)) {
+                        events.fire('graph.setPosition', op, { x: stored.pos[0], y: stored.pos[1] });
+                    }
+                }
+                events.fire('edit.changed');
+            }
+
             // The nodes on the objects' chains - transform, relight, debug
             // view, and the ones that select and delete - go back in in the
             // order they were in: each is stored with its place in the
@@ -558,6 +594,7 @@ const registerDocEvents = (scene: Scene, events: Events) => {
             const cameras = (events.invoke('camera.list') ?? []) as SceneCamera[];
             const lights = (events.invoke('light.list') ?? []) as SceneLight[];
             const primitives = (events.invoke('primitive.list') ?? []) as ScenePrimitive[];
+            const audioTracks = (events.invoke('audio.list') ?? []) as SceneAudio[];
             const history = (events.invoke('edit.history')?.ops ?? []) as EditOp[];
             const voxels = scene.getElementsByType(ElementType.voxel) as Voxels[];
             const { ops: allOps, cursor } = events.invoke('edit.history') as { ops: EditOp[], cursor: number };
@@ -774,6 +811,22 @@ const registerDocEvents = (scene: Scene, events: Events) => {
                 // the boxes, spheres and cylinders
                 primitives: primitives.map(p => ({ ...p.docSerialize(), ...subjectTransforms.base(p) })),
 
+                // the audio tracks: settings, the segments' files (audio_<i>_<k>.<ext>)
+                // and the object or primitive each follows
+                audio: audioTracks.map((track, i) => {
+                    const op = allOps.find(o => o instanceof AudioOp && o.output === track);
+                    const pos = op ? events.invoke('graph.position', op) as { x: number, y: number } | null : null;
+                    const splat = splats.indexOf(track.follow as unknown as Splat);
+                    const primitive = primitives.indexOf(track.follow as unknown as ScenePrimitive);
+                    const stored = track.docSerialize();
+                    return {
+                        ...stored,
+                        segments: stored.segments.map((seg, k) => ({ ...seg, file: audioEntry(track, i, k) })),
+                        ...(splat >= 0 ? { follow: { splat } } : (primitive >= 0 ? { follow: { primitive } } : {})),
+                        ...(pos ? { pos: [pos.x, pos.y] } : {})
+                    };
+                }),
+
                 // voxel objects; each grid's cells and colours are in voxels_<i>.bin
                 voxels: voxels.map(v => ({
                     name: v.name,
@@ -932,6 +985,16 @@ const registerDocEvents = (scene: Scene, events: Events) => {
                 await writer.write(new Uint8Array(cells.buffer, cells.byteOffset, cells.byteLength));
                 await writer.write(new Uint8Array(colors.buffer, colors.byteOffset, colors.byteLength));
                 await writer.close();
+            }
+
+            // each audio segment's file, as it came
+            for (let i = 0; i < audioTracks.length; ++i) {
+                const track = audioTracks[i];
+                for (let k = 0; k < track.segments.length; ++k) {
+                    const writer = await zipFs.createWriter(audioEntry(track, i, k));
+                    await writer.write(new Uint8Array(await track.segments[k].file.arrayBuffer()));
+                    await writer.close();
+                }
             }
 
             // what the import and pose nodes hold: photos, a video, a zip,

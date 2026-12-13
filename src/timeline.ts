@@ -112,7 +112,14 @@ const registerTimelineEvents = (events: Events) => {
 
         // handle application update tick
         animHandle = events.on('update', (dt: number) => {
-            time = (time + dt * frameRate) % frames;
+            // the playhead moved by someone else while playing: go on from there
+            if (Math.floor(time) !== frame) {
+                time = frame;
+            }
+            // With audio in the scene its clock is the master: the frame
+            // shown is the one the sound being heard belongs to (audio-engine.ts).
+            const clock = events.invoke('audio.clock') as number | null;
+            time = clock ?? (time + dt * frameRate) % frames;
             setFrame(Math.floor(time));
             events.fire('timeline.time', time);
         });

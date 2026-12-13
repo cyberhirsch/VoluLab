@@ -8,6 +8,7 @@ import { i18n } from './localization';
 import { buildMotionNode, PanelKit } from './motion-node-panel';
 import { buildSelectionNodeFace } from './select-nodes-face';
 import { fieldDefault } from './value-fields';
+import { AudioOp } from '../audio/audio-nodes';
 import { AddVoxelsOp, CameraOp, LightOp, PrimitiveOp, RelightOp, CleanupOp, CropOp, DatasetOp, PoseOp, ResizeOp, DebugViewOp, DecimateOp, DeleteNodeOp, EditOp, EntityTransformOp, TransformNodeOp, TimeOp, TrimOp, OffsetOp, FreezeOp, LoopOp, RetimeOp, OutputFileType, OutputOp, ScopedColorOp, SelectMode, SelectOp, SetShBandsOp, SplatRenameOp, SplitOp, SplatsTransformOp, StateOp, TrainOp, VoxeliseOp, placedBy, principalOp } from '../edit-ops';
 import { Events } from '../events';
 import { isInspectOp } from '../inspect-ops';
@@ -153,7 +154,7 @@ class NodePanel extends Container {
 
         const op = current ? principalOp(current.op) : null;
         const panel = [...this.mounts.values()].find(el => el.parentElement === this.body);
-        const inPlace = op instanceof LightOp || op instanceof CameraOp || op instanceof RelightOp || op instanceof PrimitiveOp || op instanceof DebugViewOp;
+        const inPlace = op instanceof LightOp || op instanceof CameraOp || op instanceof RelightOp || op instanceof PrimitiveOp || op instanceof DebugViewOp || op instanceof AudioOp;
         this.shown = panel && inPlace ? { op, panel } : null;
     }
 
@@ -350,6 +351,16 @@ class NodePanel extends Container {
 
         if (op instanceof DebugViewOp) {
             const panel = this.mounts.get('debug');
+            if (panel) {
+                this.empty.hidden = true;
+                (panel as any).bindNode?.(op, index);
+                this.body.appendChild(panel);
+                return;
+            }
+        }
+
+        if (op instanceof AudioOp) {
+            const panel = this.mounts.get('audio');
             if (panel) {
                 this.empty.hidden = true;
                 (panel as any).bindNode?.(op, index);

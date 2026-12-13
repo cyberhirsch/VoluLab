@@ -1,5 +1,6 @@
 import { Container } from '@playcanvas/pcui';
 
+import { SceneAudio } from '../audio/scene-audio';
 import { AnimTrackEditOp, DatasetOp, PoseOp, EditOp, LightPoseOp, MultiOp, PlacePivotOp, PortSpec, PrimitivePoseOp, SelectOp, SelectStep, ShapeTransformOp, SourceKind, TransformNodeOp, isDatasetInput, principalOp } from '../edit-ops';
 import { Events } from '../events';
 import { LOOK_LABELS, LOOK_NODES } from '../look/nodes';
@@ -134,6 +135,7 @@ const OP_LABELS: Record<string, string> = {
     relight: 'relight',
     primitive: 'primitive',
     primitivePose: 'move primitive',
+    audio: 'audio',
     train: 'train',
     crop: 'crop',
     cleanup: 'cleanup',
@@ -1521,6 +1523,8 @@ class GraphPanel extends Container {
                     this.events.fire('light.select', node.splat);
                 } else if (node.splat instanceof ScenePrimitive) {
                     this.events.fire('primitive.select', node.splat);
+                } else if (node.splat instanceof SceneAudio) {
+                    // an audio track has nothing to select in the viewport
                 } else if (node.splat) {
                     this.events.fire('selection', node.splat);
                 }

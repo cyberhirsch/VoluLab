@@ -10,6 +10,7 @@ enum ElementType {
     voxel = 'voxel',
     light = 'light',
     primitive = 'primitive',
+    audio = 'audio',
     shadow = 'shadow',
     debug = 'debug',
     other = 'other'
@@ -22,6 +23,7 @@ const ElementTypeList = [
     ElementType.voxel,
     ElementType.light,
     ElementType.primitive,
+    ElementType.audio,
     ElementType.shadow,
     ElementType.debug,
     ElementType.other

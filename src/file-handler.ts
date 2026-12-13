@@ -1,5 +1,8 @@
-import { path, Quat, Vec3 } from 'playcanvas';
+import { Mat4, path, Quat, Vec3 } from 'playcanvas';
 
+import { AUDIO_EXTENSIONS, AudioOp, isAudioFile } from './audio/audio-nodes';
+import { readGsvAudio, writeGsvAudio } from './audio/gsv-audio';
+import { SceneAudio } from './audio/scene-audio';
 import { CreateDropHandler } from './drop-handler';
 import { ElementType } from './element';
 import { Events } from './events';
@@ -99,6 +102,12 @@ const filePickerTypes: { [key: string]: FilePickerAcceptType } = {
             'application/x-gaussian-splat-video': ['.gsv']
         }
     },
+    'audio': {
+        description: 'Audio',
+        accept: {
+            'audio/*': AUDIO_EXTENSIONS
+        }
+    },
     'pointCloud': {
         description: 'Point Cloud',
         accept: {
@@ -155,7 +164,8 @@ const allImportTypes = {
         'image/jpeg': ['.jpg', '.jpeg', '.png'],
         'image/heic': ['.heic', '.heif'],
         'text/csv': ['.csv'],
-        'text/plain': ['.txt']
+        'text/plain': ['.txt'],
+        'audio/*': AUDIO_EXTENSIONS
     }
 };
 
@@ -330,6 +340,27 @@ const initFileHandler = (scene: Scene, events: Events, dropTarget: HTMLElement) 
         });
     };
 
+    // A GSV's audio tracks (GSV_audio) as audio nodes. A point source or a
+    // sound field follows the model, whose space is the file's; a plain
+    // track plays as it is.
+    const importGsvAudio = async (blob: Blob) => {
+        const { tracks, skipped } = await readGsvAudio(blob);
+        if (!tracks.length && !skipped.length) return;
+        await events.invoke('plysequence.setFrameAsync', 0);
+        const splat = events.invoke('sequence.splat') as Splat | null;
+        tracks.forEach(({ name, settings, segments }) => {
+            const op = events.invoke('audio.addNode', name, segments, settings, true) as AudioOp;
+            if (splat && op?.output.spatial) events.fire('audio.setFollow', op.output, splat);
+        });
+        if (skipped.length) {
+            await events.invoke('showPopup', {
+                type: 'info',
+                header: i18n.t('audio.group'),
+                message: i18n.t('audio.gsv-skipped', { tracks: skipped.join(', ') })
+            });
+        }
+    };
+
     // import a TGH volumetric video checkpoint: the model is held in memory
     // and evaluated per frame by a TghFrameSource, so the whole sequence
     // plays from this one file
@@ -368,6 +399,9 @@ const initFileHandler = (scene: Scene, events: Events, dropTarget: HTMLElement) 
                 events.fire('timeline.setFrameRate', model.meta.fps);
             }
             showFirstFrame(events);
+            if (format === 'gsv') {
+                await importGsvAudio(blob);
+            }
         } catch (error) {
             await showLoadError(error.message ?? error, file.filename);
         } finally {
@@ -439,11 +473,16 @@ const initFileHandler = (scene: Scene, events: Events, dropTarget: HTMLElement) 
 
         events.fire('startSpinner');
         try {
+            // the scene's audio as GSV_audio tracks; positions go from scene
+            // space into the file's, which is the model's own
+            const tracks = (events.invoke('audio.list') ?? []) as SceneAudio[];
+            const toFile = splat ? new Mat4().copy(splat.entity.getWorldTransform()).invert() : null;
+            const audio = tracks.length ? await writeGsvAudio(tracks, { followed: splat, toFile }) : null;
             const bytes = await writeGsv(source.model, {
                 frames: source.frameCount,
                 fps: events.invoke('timeline.frameRate') ?? source.model.meta.fps,
                 zUp: source.model.meta.zUp
-            }, { encoding, device, mortonOrder, staticSet, colour: debug ? bakeDebugColor(splat) : undefined });
+            }, { encoding, device, mortonOrder, staticSet, audio, colour: debug ? bakeDebugColor(splat) : undefined });
             if (writable) {
                 await writable.write(bytes as BlobPart);
                 await writable.close();
@@ -564,7 +603,7 @@ const initFileHandler = (scene: Scene, events: Events, dropTarget: HTMLElement) 
             const known = [
                 '.vlp', '.ssproj', '.ply', '.splat', '.sog', '.webp', 'images.txt', '.json', '.ksplat', '.spz', '.npz', '.gsv',
                 '.zip', '.csv', '.mp4', '.mov', '.webm', '.mkv', '.jpg', '.jpeg', '.png',
-                '.las', '.laz', '.pcd', '.xyz', '.pts', '.vox'
+                '.las', '.laz', '.pcd', '.xyz', '.pts', '.vox', ...AUDIO_EXTENSIONS
             ];
             for (let i = 0; i < filenames.length; i++) {
                 const filename = filenames[i].toLowerCase();
@@ -658,6 +697,16 @@ const initFileHandler = (scene: Scene, events: Events, dropTarget: HTMLElement) 
                             op?.markAwaiting(i18n.t('training.awaiting-poses'));
                         }
                     }
+                } else if (isAudioFile(filename)) {
+                    // an audio file: an audio node, played with the timeline
+                    const contents = files[i].contents ?? await (await fetch(files[i].url)).blob();
+                    events.fire('startSpinner');
+                    try {
+                        const op = await events.invoke('audio.import', contents, files[i].filename);
+                        if (!op) await showLoadError(i18n.t('audio.cannot-decode'), files[i].filename);
+                    } finally {
+                        events.fire('stopSpinner');
+                    }
                 } else if (filename.endsWith('.vox')) {
                     // a voxel model onto the voxel element
                     const contents = files[i].contents ?? await (await fetch(files[i].url)).blob();
@@ -692,7 +741,7 @@ const initFileHandler = (scene: Scene, events: Events, dropTarget: HTMLElement) 
         fileSelector = document.createElement('input');
         fileSelector.setAttribute('id', 'file-selector');
         fileSelector.setAttribute('type', 'file');
-        fileSelector.setAttribute('accept', '.ply,.splat,meta.json,.json,.webp,.vlp,.ssproj,.sog,.lcc,.lcc2,.bin,.txt,.ksplat,.spz,.npz,.gsv,.zip,.csv,.mp4,.mov,.webm,.mkv,.jpg,.jpeg,.png,.heic,.heif,.las,.laz,.pcd,.xyz,.pts,.vox');
+        fileSelector.setAttribute('accept', `.ply,.splat,meta.json,.json,.webp,.vlp,.ssproj,.sog,.lcc,.lcc2,.bin,.txt,.ksplat,.spz,.npz,.gsv,.zip,.csv,.mp4,.mov,.webm,.mkv,.jpg,.jpeg,.png,.heic,.heif,.las,.laz,.pcd,.xyz,.pts,.vox,${AUDIO_EXTENSIONS.join(',')}`);
         fileSelector.setAttribute('multiple', 'true');
 
         fileSelector.onchange = () => {
@@ -762,6 +811,7 @@ const initFileHandler = (scene: Scene, events: Events, dropTarget: HTMLElement) 
                         filePickerTypes.gsv,
                         filePickerTypes.pointCloud,
                         filePickerTypes.vox,
+                        filePickerTypes.audio,
                         filePickerTypes.dataset,
                         filePickerTypes.indexTxt
                     ]

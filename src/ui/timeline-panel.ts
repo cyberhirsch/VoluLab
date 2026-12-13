@@ -1,10 +1,18 @@
 import { Button, Container, Element, NumericInput, SelectInput } from '@playcanvas/pcui';
 
+import { PEAK_RATE, SceneAudio } from '../audio/scene-audio';
 import { Events } from '../events';
 import { ShortcutManager } from '../shortcut-manager';
 import { i18n } from './localization';
 import { Tooltips } from './tooltips';
 import { fieldDefault } from './value-fields';
+
+// a speaker, for the audio mute button; a stroke across it when muted (scss)
+const SPEAKER_SVG = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">' +
+    '<path d="M2 6h3l4-3v10l-4-3H2z" fill="currentColor"/>' +
+    '<path class="waves" d="M11 5.5a3.5 3.5 0 0 1 0 5M12.5 3.5a6 6 0 0 1 0 9" fill="none" stroke="currentColor" stroke-width="1.3"/>' +
+    '<path class="cross" d="M11 5.5l4 5M15 5.5l-4 5" fill="none" stroke="currentColor" stroke-width="1.3"/>' +
+    '</svg>';
 
 class Ticks extends Container {
     constructor(events: Events, tooltips: Tooltips, args = {}) {
@@ -219,6 +227,8 @@ class Ticks extends Container {
         workArea.dom.addEventListener('pointerdown', (event: PointerEvent) => {
             if (!scrubbing && event.isPrimary) {
                 scrubbing = true;
+                // scrubbing is silent; the audio goes on from where it is let go
+                events.fire('timeline.scrubbing', true);
                 workArea.dom.setPointerCapture(event.pointerId);
                 events.fire('timeline.setFrame', frameFromOffset(event.offsetX));
             }
@@ -234,6 +244,7 @@ class Ticks extends Container {
             if (scrubbing && event.isPrimary) {
                 workArea.dom.releasePointerCapture(event.pointerId);
                 scrubbing = false;
+                events.fire('timeline.scrubbing', false);
             }
         });
 
@@ -308,6 +319,132 @@ class Ticks extends Container {
         events.on('track.keysCleared', () => {
             rebuild();
         });
+    }
+}
+
+/**
+ * The scene's audio under the ticks: each track's waveform where it plays on
+ * the timeline, drawn from the peaks its segments were decoded with. A track
+ * that is muted, or silenced by another's solo, is drawn dim. Shown only
+ * while there is audio; a press on it scrubs like one on the ticks.
+ */
+class AudioStrip extends Container {
+    constructor(events: Events, args = {}) {
+        args = {
+            ...args,
+            id: 'audio-strip'
+        };
+
+        super(args);
+
+        const canvas = document.createElement('canvas');
+        this.dom.appendChild(canvas);
+        const playhead = document.createElement('div');
+        playhead.className = 'audio-playhead';
+        this.dom.appendChild(playhead);
+
+        const padding = 20;
+        const tracks = () => (events.invoke('audio.list') ?? []) as SceneAudio[];
+        const geometry = () => {
+            const frames = events.invoke('timeline.frames') as number;
+            const width = this.dom.getBoundingClientRect().width - padding * 2;
+            return { frames, width };
+        };
+
+        const movePlayhead = () => {
+            const { frames, width } = geometry();
+            const frame = events.invoke('timeline.frame') as number;
+            playhead.style.left = `${padding + Math.floor(frame / Math.max(1, frames - 1) * width)}px`;
+        };
+
+        const draw = () => {
+            const list = tracks();
+            this.hidden = list.length === 0;
+            if (this.hidden) return;
+
+            const rect = this.dom.getBoundingClientRect();
+            const ratio = window.devicePixelRatio || 1;
+            canvas.width = Math.max(1, Math.round(rect.width * ratio));
+            canvas.height = Math.max(1, Math.round(rect.height * ratio));
+            canvas.style.width = `${rect.width}px`;
+            canvas.style.height = `${rect.height}px`;
+            const g = canvas.getContext('2d');
+            g.setTransform(ratio, 0, 0, ratio, 0, 0);
+            g.clearRect(0, 0, rect.width, rect.height);
+
+            const { frames, width } = geometry();
+            const fps = events.invoke('timeline.frameRate') as number;
+            const mid = rect.height / 2;
+            const solo = list.some(t => t.settings.solo);
+            // seconds of scene time at a pixel column
+            const timeAt = (x: number) => (x - padding) / width * Math.max(1, frames - 1) / fps;
+
+            list.forEach((track) => {
+                const s = track.settings;
+                const silent = s.mute || (solo && !s.solo);
+                g.fillStyle = silent ? 'rgba(160, 160, 160, 0.35)' : 'rgba(127, 199, 255, 0.75)';
+                for (let x = padding; x < padding + width; x++) {
+                    const t0 = timeAt(x);
+                    const t1 = timeAt(x + 1);
+                    let peak = 0;
+                    track.segments.forEach((seg, k) => {
+                        const peaks = track.peaks[k];
+                        if (!peaks?.length) return;
+                        const a = Math.max(0, Math.floor((t0 - s.offset - seg.start) * PEAK_RATE));
+                        const b = Math.min(peaks.length, Math.ceil((t1 - s.offset - seg.start) * PEAK_RATE));
+                        for (let i = a; i < b; i++) {
+                            if (peaks[i] > peak) peak = peaks[i];
+                        }
+                    });
+                    if (peak > 0) {
+                        const h = Math.max(1, Math.min(1, peak * s.gain) * (mid - 1));
+                        g.fillRect(x, mid - h, 1, 2 * h);
+                    }
+                }
+            });
+            movePlayhead();
+        };
+
+        // a press on the strip scrubs, as one on the ticks does
+        let scrubbing = false;
+        const frameAt = (offsetX: number) => {
+            const { frames, width } = geometry();
+            return Math.max(0, Math.min(frames - 1, Math.floor((offsetX - padding) / width * (frames - 1))));
+        };
+        this.dom.addEventListener('pointerdown', (event: PointerEvent) => {
+            if (!scrubbing && event.isPrimary) {
+                scrubbing = true;
+                events.fire('timeline.scrubbing', true);
+                this.dom.setPointerCapture(event.pointerId);
+                events.fire('timeline.setFrame', frameAt(event.offsetX));
+            }
+        });
+        this.dom.addEventListener('pointermove', (event: PointerEvent) => {
+            if (scrubbing) events.fire('timeline.setFrame', frameAt(event.offsetX));
+        });
+        this.dom.addEventListener('pointerup', (event: PointerEvent) => {
+            if (scrubbing && event.isPrimary) {
+                this.dom.releasePointerCapture(event.pointerId);
+                scrubbing = false;
+                events.fire('timeline.scrubbing', false);
+            }
+        });
+
+        new ResizeObserver(() => draw()).observe(this.dom);
+        events.on('timeline.frames', draw);
+        events.on('timeline.frameRate', draw);
+        events.on('timeline.frame', movePlayhead);
+        events.on('audio.changed', draw);
+        events.on('audio.redraw', draw);
+        events.on('scene.elementAdded', (element: unknown) => {
+            if (element instanceof SceneAudio) draw();
+        });
+        events.on('scene.elementRemoved', (element: unknown) => {
+            // after it is gone from the list
+            if (element instanceof SceneAudio) requestAnimationFrame(draw);
+        });
+
+        this.hidden = true;
     }
 }
 
@@ -437,9 +574,46 @@ class TimelinePanel extends Container {
             loop.class.add('active');
         }
 
+        // the master volume and mute of the scene's audio (audio-engine.ts)
+
+        const mute = new Button({
+            id: 'audio-mute',
+            class: 'audio-mute'
+        });
+        mute.dom.innerHTML = SPEAKER_SVG;
+
+        mute.on('click', () => {
+            events.fire('audio.setMuted', !events.invoke('audio.muted'));
+        });
+
+        events.on('audio.muted', (muted: boolean) => {
+            mute.class[muted ? 'add' : 'remove']('muted');
+        });
+
+        const volume = document.createElement('input');
+        volume.type = 'range';
+        volume.id = 'audio-volume';
+        volume.min = '0';
+        volume.max = '1.5';
+        volume.step = '0.01';
+        // the engine is registered after the panel; it starts at full volume
+        volume.value = '1';
+        volume.addEventListener('input', () => {
+            events.fire('audio.setVolume', parseFloat(volume.value));
+        });
+        // the graph and the viewport bind single keys
+        volume.addEventListener('keydown', e => e.stopPropagation());
+        fieldDefault(volume, 1);
+        events.on('audio.volume', (value: number) => {
+            if (parseFloat(volume.value) !== value) volume.value = String(value);
+        });
+        const volumeWrap = new Element({ dom: volume });
+
         const settingsControls = new Container({
             id: 'settings-controls'
         });
+        settingsControls.append(mute);
+        settingsControls.append(volumeWrap);
         settingsControls.append(speed);
         settingsControls.append(frames);
         settingsControls.append(smoothness);
@@ -468,6 +642,7 @@ class TimelinePanel extends Container {
 
         this.append(controlsWrap);
         this.append(ticks);
+        this.append(new AudioStrip(events));
 
         // ui handlers
 
@@ -580,6 +755,8 @@ class TimelinePanel extends Container {
         tooltips.register(frames, () => i18n.t('tooltip.timeline.total-frames'), 'top');
         tooltips.register(smoothness, () => i18n.t('tooltip.timeline.smoothness'), 'top');
         tooltips.register(loop, () => i18n.t('tooltip.timeline.loop'), 'top');
+        tooltips.register(mute, () => i18n.t('tooltip.timeline.audio-mute'), 'top');
+        tooltips.register(volumeWrap, () => i18n.t('tooltip.timeline.audio-volume'), 'top');
     }
 }
 
