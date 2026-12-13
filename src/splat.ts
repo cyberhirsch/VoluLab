@@ -592,6 +592,70 @@ class Splat extends Element {
         if (this.scene) this.scene.forceRender = true;
     }
 
+    /**
+     * Every row of the data changed, its size did not (an RGB-D recording
+     * played in place, rgbd-source.ts): the data textures take the rows as
+     * they are packed already (rgbd-frame-worker.ts packs them as the
+     * engine does, splat-pack.ts), the columns and centres are swapped for
+     * the new ones, the state becomes `state` (the rows without a point
+     * deleted) and the sort worker gets the kept rows' centres. No new
+     * resource, entity or sort worker. Returns the arrays it let go of,
+     * for the next frame to be written into.
+     */
+    swapRows(rows: {
+        color?: Uint16Array, transformA?: Uint32Array, transformB?: Uint16Array,
+        centers: Float32Array, columns: Map<string, Float32Array>, state: Uint8Array,
+        mapping: Uint32Array, sortCenters: Float32Array, bound: number[]
+    }) {
+        const resource = this.asset.resource as any;
+        const swapLevel = (name: string, data: ArrayBufferView | undefined) => {
+            // none given: the textures were just made from the columns
+            if (!data) return null;
+            const texture = resource.streams.getTexture(name);
+            const levels = texture._levels;
+            const old = levels[0];
+            levels[0] = data;
+            texture.upload();
+            return old;
+        };
+        const color = swapLevel('splatColor', rows.color) as Uint16Array;
+        const transformA = swapLevel('transformA', rows.transformA) as Uint32Array;
+        const transformB = swapLevel('transformB', rows.transformB) as Uint16Array;
+
+        const columns = new Map<string, Float32Array>();
+        this.splatData.getElement('vertex').properties.forEach((p: any) => {
+            const next = rows.columns.get(p.name);
+            if (next) {
+                columns.set(p.name, p.storage);
+                p.storage = next;
+            }
+        });
+
+        const { sorter } = this.entity.gsplat.instance as any;
+        const centers = sorter.centers as Float32Array;
+        sorter.centers = rows.centers;
+        resource.centers = rows.centers;
+        // only the kept rows are sorted, as updateSorting does for deleted ones
+        sorter.worker.postMessage({ centers: rows.sortCenters.buffer, mapping: rows.mapping.buffer }, [rows.sortCenters.buffer, rows.mapping.buffer]);
+
+        this.state.data.set(rows.state);
+        this.state.markAllDirty();
+        this.state.flush();
+        this.numSplats = this.state.data.length - this.state.numDeleted;
+        this.numLocked = this.state.numLocked;
+        this.numSelected = this.state.numSelected;
+        this.numDeleted = this.state.numDeleted;
+
+        const b = rows.bound;
+        this.localBoundStorage.setMinMax(new Vec3(b[0], b[1], b[2]), new Vec3(b[3], b[4], b[5]));
+        this.updateWorldBound();
+
+        this.changedCounter++;
+        this.scene.forceRender = true;
+        this.scene.events.fire('splat.stateChanged', this);
+        return { color, transformA, transformB, centers, columns };
+    }
+
     // a motion channel as a texture the size of the asset's data textures
     private motionTextureOf(asset: Asset, name: string, format: number, data: Float32Array, stride: number) {
         const { device } = asset.resource as GSplatResource;

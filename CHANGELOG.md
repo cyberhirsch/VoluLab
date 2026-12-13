@@ -9,6 +9,65 @@ months finds out why before they change it.
 
 ---
 
+## Packed RGB-D video plays in workers, in place
+
+A frame used to be: seek-free decode on the main thread through a canvas
+(getImageData of the whole packed frame), back-projection into a point
+buffer, the 14 PLY columns, a new GSplatData, a new GSplatResource (the
+engine packing every row again), and replaceData (new entity, new sort
+worker, a wait for a render). At 1080x1440 depth, stride 1 (1.54M
+gaussians) that was 1.2 s per frame before the swap (decode 94 ms,
+back-projection 260 ms, the rest the resource) and 178 ms of swap:
+0.6 frames a second. At the test videos' 320x240, 7.4.
+
+Now (rgbd-stream.ts, rgbd-frame-worker.ts): one WebCodecs decoder walks
+the video forward (mediabunny's VideoSampleSink) and hands each
+VideoFrame, transferred, to one of up to 4 workers (a quarter of the
+cores). A worker reads it (VideoFrame.copyTo as RGBA where it can, a
+canvas where the track is turned), decodes the depth half, and writes
+the rows as the GPU holds them - splatColor, transformA, transformB
+packed as splat-pack.ts packs them, the centres, the kept rows' centres
+and mapping for the sort, a deleted mask. One row per sampled pixel at a
+fixed place, so a recording keeps one object: its first frame at a size
+makes the resource once, every later one is Splat.swapRows - the
+texture levels swapped and uploaded, the sort worker given the new
+centres, the state set, the bound from the worker. Rows without a point
+are deleted, not dropped: neither sorted nor drawn. What is the same
+for every frame (the pixel each row reads, its ray, the gaussian's
+rotation onto it) is worked out once per size, turn and stride.
+
+While playing, the frames from the playhead on are asked for at the
+pace it has been taking, the decoder never goes back, and the newest
+frame in that is not past the playhead is shown: a late frame is
+dropped, the timeline does not wait. The PLY columns (what edits and
+exports read, and most of the work) are left out while playing unless a
+node stands on the object (edit.standsOn); the frame playback stops on
+is read again with them. Buffers go back and forth between the workers
+and the object instead of being allocated per frame.
+
+Measured in Brave on WebGPU (and WebGL2), 10 s of play, on the shared
+machine with other jobs holding 55-60 % of the CPU, so the numbers move
+by a factor of two between runs:
+
+- 320x240, stride 1 (75k): 29.8 fps WebGPU, 18 WebGL2 (was 7.4). Worker
+  1 + 1 + 10 ms, swap 2 ms.
+- 1080x1440, stride 2 (385k): about 6 fps. Read 40-65 ms, depth 16,
+  rows 28, swap 6.
+- 1080x1440, stride 1 (1.54M): 3.6-7.9 fps (was 0.6). Read 55-90 ms,
+  depth 16-20, rows 140-385 with four workers sharing the loaded CPU
+  (100 ms on one core alone), swap 13-20 ms; no long tasks on the main
+  thread.
+
+So a phone-size recording at stride 1 is not real time: the workers'
+CPU time is the limit. Getting there needs the rows made on the GPU
+(the frame uploaded as a texture, the three data textures written by a
+pass, only the centres for the sort read back or made in a worker).
+
+Still the old way: fused mode, image sequences, and a points node whose
+colour or cameras come from another node.
+
+---
+
 ## RGB-D import node: rotate and mirror
 
 A phone held upright records its frames on their side. The import node

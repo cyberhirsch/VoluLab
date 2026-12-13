@@ -171,6 +171,17 @@ const registerRgbdEvents = (events: Events, scene: Scene) => {
     };
     events.function('rgbd.rebuild', rebuild);
 
+    // played without the editor's columns (rgbd-source.ts): the frame it
+    // stopped on is read again with them, for the nodes and exports
+    events.on('timeline.playing', (playing: boolean) => {
+        if (playing) return;
+        history().forEach((op) => {
+            if (op instanceof RgbdPointsOp && op.output && sourceOfOp(op)?.columnsStale) {
+                events.invoke('sequence.reload', op.output)?.catch?.((e: unknown) => console.error(e));
+            }
+        });
+    });
+
     /**
      * A points node, with an object of its own playing beside the scene;
      * wired to every output of `from` when given.

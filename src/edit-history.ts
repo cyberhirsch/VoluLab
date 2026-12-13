@@ -174,6 +174,9 @@ class EditHistory {
         events.function('edit.removeAt', (indices: number[]) => this.removeAt(indices));
         events.function('edit.refresh', (index: number, mutate?: () => void) => this.refresh(index, mutate));
         events.function('edit.reapplyAll', (targets?: object[]) => this.reapplyAll(targets));
+        // does any applied node read or write this object (other than the
+        // one making it): what reapplyAll would run again on a new frame
+        events.function('edit.standsOn', (target: object) => this.standsOn(target));
         events.function('edit.markLoaded', () => this.markLoaded());
         events.on('splat.replaced', (splat: Splat) => this.replaced.add(splat));
         // replaced before any node stood on it (a merge made as a project opens)
@@ -560,6 +563,14 @@ class EditHistory {
                 this.batch--;
                 this.fireEvents();
             }
+        });
+    }
+
+    standsOn(target: object) {
+        return this.history.slice(0, this.cursor).some((op) => {
+            if (op.bypassed || produces(op).includes(target)) return false;
+            const fp = footprint(op);
+            return !!fp && (fp.reads.includes(target) || fp.writes.includes(target));
         });
     }
 

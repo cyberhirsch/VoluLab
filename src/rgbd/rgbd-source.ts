@@ -3,8 +3,13 @@ import { GSplatData, Quat } from 'playcanvas';
 import { validateGSplatData } from '../io';
 import type { Scene } from '../scene';
 import type { FrameData, FrameSource } from '../sequence';
+import type { Splat } from '../splat';
+import { State } from '../splat-state';
 import { backproject, gaussianProps, PointBuffer, VoxelFuser } from './backproject';
+import { halves, PackedVideoReader } from './packed-video';
+import { COLUMNS, rowsOf, type FrameBuffers, type FrameJob, type FrameResult } from './rgbd-frame-worker';
 import type { RgbdPointsOp } from './rgbd-ops';
+import { PackedFrameStream, reuseTransfer } from './rgbd-stream';
 import type { RgbdFrame, RgbdReader } from './rgbd-types';
 
 /**
@@ -81,6 +86,23 @@ class RgbdFrameSource implements FrameSource {
     private destroyed = false;
     private epoch = 0;
 
+    // real-time playback of a packed video (rgbd-stream.ts): the decoder
+    // and workers, the frames asked for, buffers to write the next into,
+    // and the object it plays into in place
+    private stream: Promise<PackedFrameStream | null> | null = null;
+    private streamFile: Blob | null = null;
+    private results = new Map<number, Promise<FrameResult>>();
+    // the frames asked for that are in
+    private ready = new Set<number>();
+    private spare: FrameBuffers[] = [];
+    private inPlace: { splat: Splat, asset: unknown, rows: number, texWidth: number, texHeight: number } | null = null;
+    private lastShown = -1;
+    private nextId = 1;
+    /** the object's columns are of an earlier frame (played without them): read again on stop */
+    columnsStale = false;
+    /** what real-time playback took, for the panel and for measuring: ms, and frames shown */
+    perf = { waitMs: 0, readMs: 0, depthMs: 0, rowsMs: 0, swapMs: 0, workers: 0, shown: 0 };
+
     constructor(scene: Scene, op: RgbdPointsOp, name: string) {
         this.scene = scene;
         this.op = op;
@@ -103,6 +125,257 @@ class RgbdFrameSource implements FrameSource {
         this.cache.clear();
         this.fused = null;
         this.epoch++;
+        this.forgetResults();
+    }
+
+    // ---- real time --------------------------------------------------------
+
+    /**
+     * Played through the decoder and the workers: a packed video in frames
+     * mode, its colour and cameras its own (wired otherwise - colour from
+     * another node, cameras from a pose node - it goes the way above).
+     */
+    private get streamable() {
+        const op = this.op, d = op.depthOp;
+        return this.settings.mode === 'frames' && !!this.reader && d?.reader instanceof PackedVideoReader &&
+            d.origin.kind === 'video' && op.rgbOp === d && (!op.camerasOp || op.camerasOp === d);
+    }
+
+    private streamFor(): Promise<PackedFrameStream | null> {
+        const d = this.op.depthOp;
+        const file = d.origin.kind === 'video' ? d.origin.file : null;
+        if (this.stream && this.streamFile === file) return this.stream;
+        this.stream?.then(s => s?.destroy());
+        this.streamFile = file;
+        const info = this.reader.info;
+        this.stream = PackedFrameStream.open(file, info.fps, info.frameCount).catch((): null => null);
+        return this.stream;
+    }
+
+    // a result nobody will show, or one let go of: its buffers write a
+    // later frame (a frame's worth is tens of MB; allocating it anew each
+    // time costs the worker the zeroing and the tab the garbage)
+    private recycle(buffers: FrameBuffers | null | undefined) {
+        if (buffers && buffers.color.length && this.spare.length < 4) this.spare.push(buffers);
+    }
+
+    private forgetResults() {
+        this.results.forEach(p => p.then(r => this.recycle(r.buffers), (): void => undefined));
+        this.results.clear();
+        this.ready.clear();
+        this.lastShown = -1;
+        this.stream?.then(s => s?.drop(() => false));
+    }
+
+    /** the job for a decoded frame: how it is packed, turned and turned into gaussians */
+    private jobFor(frame: VideoFrame, rotation: number, fullWidth: number, fullHeight: number, reuse?: FrameBuffers): FrameJob {
+        const s = this.settings;
+        const p = this.op.depthOp.packing;
+        const k = this.reader.info.intrinsics;
+        const { w, h, depth, color } = halves(p.layout, fullWidth, fullHeight);
+        const turned = p.rotate === 90 || p.rotate === 270;
+        const rows = rowsOf(turned ? h : w, turned ? w : h, Math.max(1, Math.round(s.stride)));
+        const fits = this.inPlace?.rows === rows;
+        // the columns only where something reads them now (rgbd-frame-worker.ts)
+        const events = this.scene.events;
+        const columns = !fits || !events.invoke('timeline.playing') || !!events.invoke('edit.standsOn', this.op.output);
+        return {
+            id: this.nextId++,
+            frame,
+            rotation,
+            fullWidth,
+            fullHeight,
+            depthAt: depth as [number, number],
+            colorAt: color as [number, number],
+            width: w,
+            height: h,
+            encoding: p.encoding,
+            rangeNear: p.rangeNear,
+            rangeFar: p.rangeFar,
+            rotate: p.rotate,
+            flip: p.flip,
+            fx: k.fx,
+            fy: k.fy,
+            cx: k.cx,
+            cy: k.cy,
+            stride: s.stride,
+            near: s.near,
+            far: s.far,
+            edge: s.edge,
+            shape: s.shape,
+            size: s.size,
+            texWidth: fits ? this.inPlace.texWidth : 0,
+            texHeight: fits ? this.inPlace.texHeight : 0,
+            deleted: State.deleted,
+            columns,
+            ...(fits && reuse ? { reuse } : {})
+        };
+    }
+
+    private request(stream: PackedFrameStream, index: number) {
+        let result = this.results.get(index);
+        if (result) return result;
+        const reuse = this.spare.pop();
+        let handed = false;
+        result = stream.frame(index, (frame, rotation, fullWidth, fullHeight) => {
+            handed = true;
+            const job = this.jobFor(frame, rotation, fullWidth, fullHeight, reuse);
+            return { job, transfer: job.reuse ? reuseTransfer(job.reuse) : [] };
+        });
+        const mine = result;
+        result.then(() => {
+            if (this.results.get(index) === mine) this.ready.add(index);
+        }, () => {
+            if (!handed) this.recycle(reuse);
+            if (this.results.get(index) === mine) this.results.delete(index);
+        });
+        this.results.set(index, result);
+        return result;
+    }
+
+    // let go of the frames asked for that `keep` does not want
+    private release(stream: PackedFrameStream, keep: (index: number) => boolean) {
+        this.results.forEach((p, i) => {
+            if (keep(i)) return;
+            this.results.delete(i);
+            this.ready.delete(i);
+            p.then(r => this.recycle(r.buffers), (): void => undefined);
+        });
+        stream.drop(i => this.results.has(i));
+    }
+
+    /**
+     * Which frame to show for the playhead at `target`, with the frames
+     * after it asked for. Scrubbing or stepping, it is `target` itself.
+     * Playing, the decoder only walks forward (going back means seeking
+     * to a key frame): frames are asked for from the playhead on, as many
+     * as there are workers and at the pace the playhead has been taking
+     * between frames shown, and the newest one in that is not past the
+     * playhead is shown, or else the first to come in. A frame that would
+     * be late is dropped; the timeline never waits.
+     */
+    private pick(stream: PackedFrameStream, target: number) {
+        const playing = !!this.scene.events.invoke('timeline.playing');
+        if (!playing || this.lastShown < 0 || target < this.lastShown) {
+            this.release(stream, i => i === target);
+            this.request(stream, target);
+            return target;
+        }
+        const step = Math.max(1, Math.min(8, target - this.lastShown));
+        const from = Math.max(target, stream.position);
+        const count = this.reader.info.frameCount;
+        for (let k = 0; k <= stream.workers; k++) {
+            const i = from + k * step;
+            if (i < count) this.request(stream, i);
+        }
+        let chosen = -1;
+        this.ready.forEach((i) => {
+            if (i <= target && i > chosen) chosen = i;
+        });
+        if (chosen < 0) {
+            // nothing in yet: the one asked for first comes in first
+            chosen = Infinity;
+            this.results.forEach((_, i) => {
+                if (i > this.lastShown && i < chosen) chosen = i;
+            });
+        }
+        if (!Number.isFinite(chosen)) {
+            this.request(stream, target);
+            chosen = target;
+        }
+        // what lies behind it will not be shown
+        this.release(stream, i => i >= chosen);
+        return chosen;
+    }
+
+    /**
+     * Show frame `index` in `splat` through the workers, in place: the
+     * first frame at a size makes the object's data once (replaceData),
+     * every later one only swaps rows in (Splat.swapRows). False where
+     * this recording does not play this way (the sequence then reads the
+     * frame the other way, getFrame).
+     */
+    async playInto(splat: Splat, index: number, alive: () => boolean): Promise<boolean> {
+        if (!this.streamable) return false;
+        const stream = await this.streamFor();
+        if (!stream || !this.streamable) return false;
+        const epoch = this.epoch;
+        const t0 = performance.now();
+        let result: FrameResult;
+        let shown: number;
+        try {
+            shown = this.pick(stream, index);
+            result = await this.results.get(shown);
+        } catch (error) {
+            this.failed(error);
+            throw error;
+        } finally {
+            this.results.delete(shown);
+            this.ready.delete(shown);
+        }
+        const t1 = performance.now();
+        if (!alive() || epoch !== this.epoch) {
+            this.recycle(result.buffers);
+            return true;
+        }
+        const b = result.buffers;
+        const hasColumns = b.columns.length === COLUMNS.length;
+        const columns = new Map(hasColumns ? COLUMNS.map((name, i) => [name, b.columns[i]]) : []);
+        const at = this.inPlace;
+        if (at && at.splat === splat && at.asset === splat.asset && at.rows === result.rows && b.color.length) {
+            const old = splat.swapRows({ ...b, columns, mapping: result.mapping, sortCenters: result.sortCenters, bound: result.bound });
+            this.columnsStale = !hasColumns || shown !== index;
+            this.recycle({
+                color: old.color,
+                transformA: old.transformA,
+                transformB: old.transformB,
+                centers: old.centers,
+                state: b.state,
+                columns: hasColumns ? COLUMNS.map(n => old.columns.get(n)) : []
+            });
+        } else {
+            // the first frame at this size: the object's data made from the
+            // columns once, then its empty rows deleted and the sort told
+            const data = new GSplatData([{
+                name: 'vertex',
+                count: result.rows,
+                properties: COLUMNS.map((name, i) => ({ type: 'float', name, storage: b.columns[i], byteSize: 4 }))
+            }]);
+            const asset = this.scene.assetLoader.createGSplatAsset(data, this.name);
+            await splat.replaceData(asset);
+            splat.swapRows({ centers: b.centers, columns: new Map(), state: b.state, mapping: result.mapping, sortCenters: result.sortCenters, bound: result.bound });
+            const size = (asset.resource as any).textureDimensions;
+            this.inPlace = { splat, asset, rows: result.rows, texWidth: size.x, texHeight: size.y };
+            this.columnsStale = false;
+        }
+        const t2 = performance.now();
+        this.lastShown = shown;
+        const st = result.stats;
+        this.stats = {
+            read: true,
+            decodeMs: result.readMs + result.depthMs,
+            buildMs: result.rowsMs,
+            gaussians: result.kept,
+            sampled: st.sampled,
+            noDepth: st.noDepth,
+            clipped: st.clipped,
+            edges: st.edges,
+            lowConfidence: 0,
+            minDepth: st.minDepth,
+            maxDepth: st.maxDepth
+        };
+        this.perf = {
+            waitMs: t1 - t0,
+            readMs: result.readMs,
+            depthMs: result.depthMs,
+            rowsMs: result.rowsMs,
+            swapMs: t2 - t1,
+            workers: stream.workers,
+            shown: this.perf.shown + 1
+        };
+        this.error = null;
+        this.changed();
+        return true;
     }
 
     /** a decoded frame, from the cache or read now; the cache keeps the newest few */
@@ -211,6 +484,9 @@ class RgbdFrameSource implements FrameSource {
 
     destroy() {
         this.destroyed = true;
+        this.forgetResults();
+        this.stream?.then(s => s?.destroy());
+        this.stream = null;
         this.cache.clear();
         this.fused = null;
         this.reader?.destroy();

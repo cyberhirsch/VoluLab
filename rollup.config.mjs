@@ -160,8 +160,20 @@ const gsvConvertWorker = {
     cache: false
 };
 
+// a packed RGB-D video's frames become rows in workers of their own (rgbd-stream.ts)
+const rgbdFrameWorker = {
+    ...gsvConvertWorker,
+    input: 'src/rgbd/rgbd-frame-worker.ts',
+    output: {
+        file: 'dist/rgbd-frame-worker.js',
+        format: 'esm',
+        sourcemap: SOURCEMAP
+    }
+};
+
 export default [
     application,
     serviceWorker,
-    gsvConvertWorker
+    gsvConvertWorker,
+    rgbdFrameWorker
 ];

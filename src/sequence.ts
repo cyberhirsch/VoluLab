@@ -28,6 +28,10 @@ interface FrameSource {
     // of its own, as a model played on the GPU does.
     readonly beside?: boolean;
 
+    // A beside source that puts a frame into its object itself, in place
+    // of getFrame and a swap; false where it cannot, and getFrame is used
+    playInto?(splat: Splat, index: number, alive: () => boolean): Promise<boolean>;
+
     // A frame of a beside source did not come in or could not be shown:
     // the source says so where the user looks (its node's panel)
     failed?(error: unknown): void;
@@ -185,6 +189,15 @@ const registerSequenceEvents = (events: Events, scene: Scene) => {
         if (!player.splat.scene) return Promise.resolve();
         player.loading = (async () => {
             try {
+                const alive = () => players.get(player.splat) === player && !!player.splat.scene;
+                // a source that shows its frames in place itself (an RGB-D video played in real time)
+                if (await player.source.playInto?.(player.splat, target, alive)) {
+                    if (alive()) {
+                        player.current = target;
+                        await events.invoke('edit.reapplyAll', [player.splat]);
+                    }
+                    return;
+                }
                 const data = await player.source.getFrame(target);
                 if (players.get(player.splat) !== player || !player.splat.scene) {
                     discardAsset(data.asset);
