@@ -545,7 +545,10 @@ const registerRenderEvents = (scene: Scene, events: Events) => {
                     // camera still, the GPU-played models are sorted for
                     // their new time: each follows the timeline on its own
                     // (editor.ts), so the sequence hands none of them back
-                    const rest = visible().filter(splat => splat !== newSplat && (moved ? !splat.motion : !!splat.motion));
+                    // An object played frame by frame beside the others (an
+                    // RGB-D recording) has new data each frame: sorted too
+                    const beside = new Set((events.invoke('sequence.beside') ?? []) as Splat[]);
+                    const rest = visible().filter(splat => splat !== newSplat && (moved ? !splat.motion : (!!splat.motion || beside.has(splat))));
                     await sortAndWait(newSplat ? [newSplat, ...rest] : rest);
 
                     return newSplat;

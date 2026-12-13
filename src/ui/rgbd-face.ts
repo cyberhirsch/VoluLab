@@ -1,0 +1,155 @@
+import { i18n } from './localization';
+import { fieldDefault } from './value-fields';
+import type { Events } from '../events';
+import type { RgbdImportOp, RgbdPointsOp } from '../rgbd/rgbd-ops';
+import type { RgbdFrameSource } from '../rgbd/rgbd-source';
+import { defaultRgbdSettings, type RgbdSettings } from '../rgbd/rgbd-types';
+
+/**
+ * The node pane's faces for the two RGB-D nodes: the import node (what
+ * the recording is) and the points node (how its pixels become gaussians).
+ */
+
+const t = (key: string) => i18n.t(`rgbd.${key}`);
+
+/** rows in the node pane's style, editing a settings object through `apply` */
+const kit = (root: HTMLElement, settings: RgbdSettings, apply: (given: Partial<RgbdSettings>) => void) => {
+    const defaults = defaultRgbdSettings();
+    const row = (label: string) => {
+        const el = document.createElement('div');
+        el.className = 'nd-row';
+        const text = document.createElement('div');
+        text.className = 'nd-row-label';
+        text.textContent = label;
+        el.appendChild(text);
+        root.appendChild(el);
+        return el;
+    };
+    const stat = (label: string, value: string) => {
+        const el = document.createElement('div');
+        el.className = 'nd-value';
+        el.textContent = value;
+        row(label).appendChild(el);
+    };
+    const note = (text: string) => {
+        const el = document.createElement('div');
+        el.className = 'nd-note';
+        el.textContent = text;
+        root.appendChild(el);
+    };
+    const heading = (text: string) => {
+        const el = document.createElement('div');
+        el.className = 'nd-section';
+        el.textContent = text;
+        root.appendChild(el);
+    };
+    const number = (label: string, key: keyof RgbdSettings, step: number, title?: string) => {
+        const el = row(label);
+        if (title) el.title = title;
+        const input = document.createElement('input');
+        input.type = 'number';
+        input.className = 'nd-num';
+        input.step = String(step);
+        input.value = `${+(settings[key] as number).toFixed(4)}`;
+        fieldDefault(input, defaults[key] as number);
+        input.addEventListener('keydown', e => e.stopPropagation());
+        input.addEventListener('change', () => {
+            const v = parseFloat(input.value);
+            if (Number.isFinite(v) && v !== settings[key]) apply({ [key]: v });
+        });
+        el.appendChild(input);
+    };
+    const choice = <T extends string | boolean>(label: string, key: keyof RgbdSettings, options: { value: T, label: string }[]) => {
+        const el = row(label);
+        const group = document.createElement('div');
+        group.className = 'nd-choices';
+        options.forEach(({ value, label: text }) => {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'nd-choice';
+            b.textContent = text;
+            if (settings[key] === value) b.classList.add('nd-choice-active');
+            b.addEventListener('click', () => {
+                if (settings[key] !== value) apply({ [key]: value });
+            });
+            group.appendChild(b);
+        });
+        el.appendChild(group);
+    };
+    const button = (label: string, text: string, title: string, action: () => void) => {
+        const el = row(label);
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'nd-choice';
+        b.textContent = text;
+        b.title = title;
+        b.addEventListener('click', action);
+        el.appendChild(b);
+    };
+    return { row, stat, note, heading, number, choice, button };
+};
+
+const logError = (p: any) => p?.catch?.((e: unknown) => console.error(e));
+
+/** the RGB-D import node: the recording and its streams */
+const buildRgbdImportFace = (events: Events, op: RgbdImportOp): HTMLElement => {
+    const root = document.createElement('div');
+    root.className = 'nd-rgbd';
+    const ui = kit(root, op.packing, () => {});
+    const info = op.info;
+
+    ui.heading(t('heading'));
+    ui.stat(t('source'), info ? `${op.origin.name} (${info.format})` : op.origin.name);
+    if (op.status) ui.note(op.status);
+    if (info) {
+        const k = info.intrinsics;
+        ui.stat(t('resolution'), info.colorWidth === k.width && info.colorHeight === k.height ?
+            `${k.width} x ${k.height}` :
+            `${t('depth')} ${k.width} x ${k.height}, ${t('colour')} ${info.colorWidth} x ${info.colorHeight}`);
+        ui.stat(t('frames'), info.frameCount.toLocaleString());
+        ui.stat(t('fps'), `${+info.fps.toFixed(2)}`);
+        ui.stat(t('depth-range'), info.depthRange ? `${info.depthRange[0].toFixed(2)} - ${info.depthRange[1].toFixed(2)} m` : '-');
+        ui.stat(t('intrinsics'), `fx ${k.fx.toFixed(1)}  fy ${k.fy.toFixed(1)}  cx ${k.cx.toFixed(1)}  cy ${k.cy.toFixed(1)}`);
+        ui.stat(t('poses'), info.hasPoses ? t('yes') : t('no'));
+        ui.stat(t('outputs'), op.outputPorts.map(o => o.label).join(', '));
+    }
+
+    return root;
+};
+
+/** the points node: how the pixels become gaussians */
+const buildRgbdPointsFace = (events: Events, op: RgbdPointsOp): HTMLElement => {
+    const root = document.createElement('div');
+    root.className = 'nd-rgbd';
+    const s = op.settings;
+    const ui = kit(root, s, given => logError(events.invoke('rgbd.applyPoints', op, given)));
+    const source = events.invoke('rgbd.sourceOf', op.output) as RgbdFrameSource | null;
+    const info = source?.reader?.info ?? null;
+
+    ui.heading(t('points-heading'));
+    if (!op.depthOp) ui.note(t('needs-depth'));
+    if (source?.progress !== null && source?.progress !== undefined) {
+        ui.stat(t('fusing'), `${Math.round(source.progress * 100)}%`);
+    } else if (source?.stats.gaussians) {
+        ui.stat(t('last'), s.mode === 'fused' ?
+            `${source.stats.gaussians.toLocaleString()} ${t('gaussians')}, ${Math.round(source.stats.decodeMs)} ms` :
+            `${source.stats.gaussians.toLocaleString()} ${t('gaussians')}, ${t('decode')} ${Math.round(source.stats.decodeMs)} ms, ${t('build')} ${Math.round(source.stats.buildMs)} ms`);
+    }
+
+    ui.choice(t('mode'), 'mode', [{ value: 'frames', label: t('mode-frames') }, { value: 'fused', label: t('mode-fused') }]);
+    ui.number(t('stride'), 'stride', 1, t('stride-tip'));
+    ui.number(t('near'), 'near', 0.05);
+    ui.number(t('far'), 'far', 0.1);
+    ui.number(t('edge'), 'edge', 0.01, t('edge-tip'));
+    if (info?.hasConfidence) ui.number(t('confidence'), 'confidence', 1, t('confidence-tip'));
+    if (info?.hasPoses) ui.choice(t('use-poses'), 'usePoses', [{ value: true, label: t('yes') }, { value: false, label: t('no') }]);
+    if (s.mode === 'fused') {
+        ui.number(t('voxel'), 'voxel', 0.005);
+        ui.number(t('every'), 'every', 1, t('every-tip'));
+        if (info && !info.hasPoses) ui.note(t('fused-no-poses'));
+    }
+    ui.note(t(s.mode === 'fused' ? 'export-fused' : 'export-frames'));
+    return root;
+};
+
+export { buildRgbdImportFace, buildRgbdPointsFace };

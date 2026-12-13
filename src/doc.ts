@@ -9,6 +9,7 @@ import { restoreInspectNode, storeInspectNodes } from './doc-inspect';
 import { liftSizeNodes, storeLookNodes } from './doc-looks';
 import { packMotion, storedMotion, unpackMotion } from './doc-motion';
 import { restoreStateNode, storeStateNodes } from './doc-nodes';
+import { restoreRgbd, storeRgbd } from './doc-rgbd';
 import { restoreColourNodes, restoreTimeNodes, storeColourNodes, storeTimeNodes } from './doc-time';
 import { posesOf, restoreSubjectTransforms, storeSubjectTransforms } from './doc-transforms';
 import { DebugViewOp, EditOp, LightOp, PrimitiveOp, RelightOp, TransformNodeOp } from './edit-ops';
@@ -527,6 +528,8 @@ const registerDocEvents = (scene: Scene, events: Events) => {
             restoreColourNodes(document, loaded, later, events);
             // import, pose and train nodes, wired once all are in (doc-datasets.ts)
             const { wire: wireDatasets, poses } = await restoreDatasets(document, file, zipFs, loaded, scene, later, events);
+            // RGB-D import and points nodes, wired after the capture nodes (doc-rgbd.ts)
+            const wireRgbd = await restoreRgbd(document, file, zipFs, loaded, later, events);
             // transform nodes on lights, primitives, cameras and pose nodes' cameras (doc-transforms.ts)
             restoreSubjectTransforms(document, {
                 light: lightOps.map(op => op?.output),
@@ -546,6 +549,7 @@ const registerDocEvents = (scene: Scene, events: Events) => {
             };
             pending.forEach(({ pos, add }) => place(add(), pos));
             wireDatasets();
+            wireRgbd();
             loaded.forEach((splat, i) => place(splat, document.splats[i]?.pos));
             events.fire('edit.changed');
 
@@ -659,6 +663,9 @@ const registerDocEvents = (scene: Scene, events: Events) => {
 
             // import, pose and train nodes, and the files they hold
             const capture = storeDatasets(allOps, cursor, splats, placeOf);
+            // and the RGB-D import and points nodes, with the recordings
+            const rgbd = storeRgbd(allOps, cursor, splats, placeOf);
+            capture.files.push(...rgbd.files);
 
             // what a 4D model has deleted or hidden, a byte per row, where
             // no nodes say it: its file holds every gaussian
@@ -802,6 +809,8 @@ const registerDocEvents = (scene: Scene, events: Events) => {
                 ...combined.document,
                 // import, pose and train nodes
                 ...capture.document,
+                // RGB-D import and points nodes
+                ...rgbd.document,
                 // the nodes that transform over time (motion-nodes.ts):
                 // track, stabilise, time warp, motion scale, motion blur
                 motionNodes: allOps.slice(0, cursor).flatMap((o) => {

@@ -9,6 +9,8 @@ import { Events } from './events';
 import { BrowserFileSystem, MappedReadFileSystem } from './io';
 import { heicToJpeg, isHeic } from './io/heic';
 import { readVox } from './io/read/vox';
+import { isRgbdSequence, isRgbdZip } from './rgbd/rgbd-import';
+import type { RgbdOrigin } from './rgbd/rgbd-source';
 import { Scene } from './scene';
 import { Splat } from './splat';
 import { bakeDebugColor, SerializeSettings, serializeSog, serializeSpz, serializeViewer, SogSettings, SpzSettings, ViewerExportSettings, WebGPUUnavailableError, writeSplatFile } from './splat-serialize';
@@ -513,6 +515,20 @@ const initFileHandler = (scene: Scene, events: Events, dropTarget: HTMLElement) 
         }
     });
 
+    // An RGB-D recording: an import node and a points node, whose object
+    // plays beside the scene (rgbd/rgbd-import.ts)
+    const importRgbd = async (origin: RgbdOrigin) => {
+        events.fire('startSpinner');
+        try {
+            return await events.invoke('rgbd.import', origin, origin.name) as Splat | null;
+        } catch (error) {
+            await showLoadError(error.message ?? error, origin.name);
+            return null;
+        } finally {
+            events.fire('stopSpinner');
+        }
+    };
+
     // import splat model(s) - handles single files, SOG, and LCC formats
     const importSplatModel = async (files: ImportFile[], animationFrame: boolean) => {
         try {
@@ -589,7 +605,12 @@ const initFileHandler = (scene: Scene, events: Events, dropTarget: HTMLElement) 
 
         const result: Splat[] = [];
 
-        if (isPlySequence(filenames)) {
+        if (isRgbdSequence(filenames)) {
+            // an RGB-D image sequence: colour and depth frames and the camera
+            const all = await Promise.all(files.map(async f => ({ name: f.filename, data: (f.contents ?? await (await fetch(f.url)).blob()) as Blob })));
+            const splat = await importRgbd({ kind: 'files', name: i18n.t('rgbd.sequence-name'), files: all });
+            if (splat) result.push(splat);
+        } else if (isPlySequence(filenames)) {
             // handle ply sequence
             events.fire('sequence.setPlyFrames', files.map(f => f.contents));
             showFirstFrame(events);
@@ -685,6 +706,12 @@ const initFileHandler = (scene: Scene, events: Events, dropTarget: HTMLElement) 
                     // a zip is a dataset for training - Brush sniffs the
                     // contents. Kept as the blob it is: read when training starts
                     const contents = files[i].contents ?? await (await fetch(files[i].url)).blob();
+                    if (await isRgbdZip(contents)) {
+                        // unless it holds an RGB-D sequence
+                        const splat = await importRgbd({ kind: 'zip', name: files[i].filename, blob: contents });
+                        if (splat) result.push(splat);
+                        continue;
+                    }
                     events.invoke('dataset.addNode', { kind: 'bytes', bytes: contents, name: files[i].filename }, files[i].filename);
                 } else if (['.mp4', '.mov', '.webm', '.mkv'].some(ext => filename.endsWith(ext))) {
                     // video: frames go straight to pose estimation (browser
