@@ -98,6 +98,10 @@ type RgbdSettings = {
     rangeFar: number;
     /** vertical field of view, degrees, where the video carries no intrinsics */
     fov: number;
+
+    // the import node: the recording turned clockwise (0, 90, 180, 270) and mirrored, at decode
+    rotate: number;
+    flip: boolean;
 };
 
 const defaultRgbdSettings = (): RgbdSettings => ({
@@ -116,7 +120,9 @@ const defaultRgbdSettings = (): RgbdSettings => ({
     encoding: 'hue',
     rangeNear: 0,
     rangeFar: 3,
-    fov: 60
+    fov: 60,
+    rotate: 0,
+    flip: false
 });
 
 const PACKED_LAYOUTS: PackedLayout[] = ['depth-left', 'depth-right', 'depth-top', 'depth-bottom'];
@@ -144,7 +150,9 @@ const rgbdSettingsFrom = (given: any, base: RgbdSettings = defaultRgbdSettings()
     encoding: PACKED_ENCODINGS.includes(given?.encoding) ? given.encoding : base.encoding,
     rangeNear: finite(given?.rangeNear, base.rangeNear, 0, 1000),
     rangeFar: finite(given?.rangeFar, base.rangeFar, 0.01, 1000),
-    fov: finite(given?.fov, base.fov, 5, 170)
+    fov: finite(given?.fov, base.fov, 5, 170),
+    rotate: [0, 90, 180, 270].includes(given?.rotate) ? given.rotate : base.rotate,
+    flip: typeof given?.flip === 'boolean' ? given.flip : base.flip
 });
 
 export {

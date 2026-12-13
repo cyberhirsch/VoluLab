@@ -3,6 +3,7 @@ import type { Scene } from '../scene';
 import type { Splat } from '../splat';
 import { intrinsicsAt } from './backproject';
 import { decodeColor } from './depth-images';
+import { OrientedReader } from './orient';
 import type { RgbdOrigin } from './rgbd-source';
 import { defaultRgbdSettings, type RgbdFrame, type RgbdInfo, type RgbdIntrinsics, type RgbdReader, type RgbdSettings } from './rgbd-types';
 
@@ -30,8 +31,9 @@ class RgbdImportOp extends DatasetOp {
     name = 'rgbdImport';
     origin: RgbdOrigin;
     reader: RgbdReader | null = null;
-    /** how a packed video is read; the rest of the fields are unused here */
+    /** how a packed video is read, and how the recording is turned; the rest of the fields are unused here */
     packing: RgbdSettings;
+    private oriented: OrientedReader | null = null;
 
     constructor(origin: RgbdOrigin, packing: RgbdSettings = defaultRgbdSettings()) {
         super(null, origin.name);
@@ -39,8 +41,18 @@ class RgbdImportOp extends DatasetOp {
         this.packing = packing;
     }
 
+    /**
+     * The recording as every output hands it on: turned and mirrored as
+     * set (orient.ts). `reader` is the recording as it is stored.
+     */
+    get frames(): RgbdReader | null {
+        if (!this.reader) return null;
+        if (this.oriented?.inner !== this.reader) this.oriented = new OrientedReader(this.reader, () => this.packing);
+        return this.oriented;
+    }
+
     get info(): RgbdInfo | null {
-        return this.reader?.info ?? null;
+        return this.frames?.info ?? null;
     }
 
     /** what it hands on, by output; only what the recording has */
@@ -100,7 +112,7 @@ class WiredReader implements RgbdReader {
     }
 
     private get depthReader() {
-        return this.op.depthOp?.reader ?? null;
+        return this.op.depthOp?.frames ?? null;
     }
 
     get info(): RgbdInfo {
@@ -129,8 +141,8 @@ class WiredReader implements RgbdReader {
     private async colorOf(index: number, frame: RgbdFrame) {
         const rgb = this.op.rgbOp;
         if (rgb === this.op.depthOp) return { width: frame.colorWidth, height: frame.colorHeight, data: frame.color };
-        if (rgb instanceof RgbdImportOp && rgb.reader) {
-            const f = await rgb.reader.readFrame(index);
+        if (rgb instanceof RgbdImportOp && rgb.frames) {
+            const f = await rgb.frames.readFrame(index);
             return { width: f.colorWidth, height: f.colorHeight, data: f.color };
         }
         const images = (rgb?.source as any)?.kind === 'images' ? (rgb.source as any).images as { data: Blob }[] : null;
@@ -154,7 +166,7 @@ class WiredReader implements RgbdReader {
         const cams = this.op.camerasOp;
         let pose: Float32Array | number[] | undefined;
         if (cams instanceof RgbdImportOp) {
-            pose = cams === this.op.depthOp ? frame.pose : (cams.reader?.poseOf?.(index) ?? (await cams.reader?.readFrame(index))?.pose);
+            pose = cams === this.op.depthOp ? frame.pose : (cams.frames?.poseOf?.(index) ?? (await cams.frames?.readFrame(index))?.pose);
         } else if (cams instanceof PoseOp) {
             pose = poseCameraAt(cams, index)?.pose;
         }

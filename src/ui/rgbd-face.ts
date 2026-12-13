@@ -116,6 +116,14 @@ const buildRgbdImportFace = (events: Events, op: RgbdImportOp): HTMLElement => {
         ui.stat(t('outputs'), op.outputPorts.map(o => o.label).join(', '));
     }
 
+    // turned and mirrored at decode, for every output: a phone held upright
+    // records its frames on their side
+    if (op.reader) {
+        const turn = op.packing.rotate;
+        ui.button(t('rotate'), `${turn}\u00b0`, t('rotate-tip'), () => logError(events.invoke('rgbd.applyPacking', op, { rotate: (turn + 90) % 360 })));
+        ui.choice(t('flip'), 'flip', [{ value: false, label: t('no') }, { value: true, label: t('yes') }]);
+    }
+
     // how a packed video is packed
     if (op.reader instanceof PackedVideoReader) {
         ui.choice(t('layout'), 'layout', PACKED_LAYOUTS.map(value => ({ value, label: t(`layout-${value}`) })));

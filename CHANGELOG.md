@@ -9,6 +9,26 @@ months finds out why before they change it.
 
 ---
 
+## RGB-D import node: rotate and mirror
+
+A phone held upright records its frames on their side. The import node
+turns the recording clockwise in 90 degree steps (the button cycles 0,
+90, 180, 270) and can mirror it, at decode (rgbd/orient.ts): its
+`frames` reader wraps the stored one, so depth, colour, confidence and
+the cameras the points node reads all come turned, and the panel's
+resolution and intrinsics are the turned ones. A quarter turn swaps fx
+and fy and moves the principal point with the pixels (90: cx' = h-1-cy,
+cy' = cx; 270: cx' = cy, cy' = w-1-cx); a pose is the camera rolled
+about its axis, so its first two columns turn the same way. The mirror
+flips the picture and cx only: a mirrored camera has no rotation for
+the pose, so a posed recording should not be mirrored. Both are part of
+the packing and are saved with the project.
+
+Not turned: the colour images a sequence hands to the capture path (its
+rgb output into a resize, crop or pose node) - they are the files.
+
+---
+
 ## Points node: a frame that fails or keeps nothing says so
 
 A report of a points node showing nothing - no gaussians, and no "last
