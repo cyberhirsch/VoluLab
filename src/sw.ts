@@ -14,6 +14,7 @@ const cacheUrls = [
     './index.css',
     './index.html',
     './index.js',
+    './gsv-convert-worker.js',
     './manifest.json',
     './static/icons/logo.png',
     './static/images/screenshot-narrow.jpg',

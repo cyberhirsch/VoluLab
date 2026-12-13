@@ -2,6 +2,7 @@ import { CommandQueue } from './command-queue';
 import { AddSplatOp, EditOp, MultiOp, RemoveImportOp, SelectOp, SelectStep, StateOp } from './edit-ops';
 import { Events } from './events';
 import { Splat } from './splat';
+import { refusedOnStream } from './stream-gate';
 
 /**
  * What an op brings into the scene: a producer's output, an added object.
@@ -235,6 +236,15 @@ class EditHistory {
     }
 
     add(editOp: EditOp, suppressOp = false) {
+        // an edit on the rows of a model streamed by time window would act
+        // on the gaussians of one span only (stream-gate.ts): refused, and
+        // the model offered whole
+        const streamed = refusedOnStream(editOp);
+        if (streamed) {
+            editOp.destroy?.();
+            this.events.fire('stream.refused', streamed);
+            return Promise.resolve();
+        }
         return this.queue(async () => {
             await this.settle();
             await this._add(editOp, suppressOp);

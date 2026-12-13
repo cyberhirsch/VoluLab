@@ -84,6 +84,89 @@ land up to 44 cm off, with it on none do. Fused from 24 posed frames: max
 converts at about 23 ms (stride 2); the JS heap levels off at about
 100 MB over repeated passes. Save and reload keep both nodes, settings
 and wires, and the object plays on.
+## Large GSV files stream by time window
+
+A 5 GB lossless GSV failed to open: readGsv held the whole model, the
+rest frame held it a second time, and handing it to the sort worker as a
+structured clone failed with "Data cannot be cloned, out of memory".
+SharedArrayBuffer is not an option (the page is not cross-origin
+isolated, and COOP/COEP would have to hold for every place VoluLab is
+hosted), so a large GSV is now played the way format-gsv.md (3, 5, 9)
+meant it to be.
+
+- **When.** A GSV whose whole model, played, would take more than the
+  streaming budget (Settings, Stream Budget, MB; default an eighth of
+  `navigator.deviceMemory`, 512 MB to 1 GB) streams. Anything smaller
+  loads whole, exactly as before. A row is costed at what the tab really
+  keeps of it (columns, motion, the engine's CPU copies of the packed
+  textures and of the centres, the sort workers' copies: about 460 bytes
+  at SH degree 3), so the budget is close to the tab's growth.
+- **Reading** (gsv-stream.ts). meta.json and the zip's central
+  directory (zip64 included), then only byte ranges: Blob.slice for a
+  dropped file, HTTP Range for a URL whose server says it serves ranges.
+  The unit read is a block, not a page: the writer puts a quarter of the
+  sequence in one page, but an f32 entry is a plain row-major array and a
+  block's rows are one run of it. Adjacent blocks are read as one run, a
+  range per attribute, since the finest levels have thousands of blocks
+  of a few hundred rows. A webp page decodes whole, once per span.
+- **What is resident.** A span: two windows of length W, the static set
+  and the global blocks always, plus every level block that meets it. W
+  is the longest power-of-two fraction for which every span fits the
+  budget, from meta.json's counts alone. When the playhead enters a
+  span's second window, the next span's new blocks are read in the
+  background and put in while the playhead is inside both; backwards, the
+  one before. Blocks that leave the span give their rows back.
+- **Rows are slots.** The object's data is built once, as large as the
+  largest span. A swap writes the new blocks into the rows the old ones
+  freed - columns, motion, and the GPU textures of those rows only
+  (splat-pack.ts, a copy of the engine's packing for row ranges; checked
+  equal to the engine's own, texel for texel) - and gives the sort worker
+  the new layout. Building a new resource per swap instead re-packed
+  millions of unchanged rows, about a second per million, and held two
+  spans during the swap. The sort worker gets transferred copies, the
+  whole-model path too, so nothing goes through a structured clone.
+- **Conversion in workers.** Rows are read in runs and conditioned in up
+  to four workers (gsv-convert-worker.ts, its own bundle, built from
+  gsv-rows.ts and tgh-condition.ts - the same code TghModel now runs), so
+  reading and converting overlap; without workers it runs on the main
+  thread.
+- **Buffering.** Past the resident span the playhead holds (without
+  audio; the audio clock, when it leads, does not wait) and the timeline
+  says Buffering with the percentage read; the resident span is a bar
+  under the ticks. The first span shows a progress bar.
+- **Conditioning** allocated small typed arrays per gaussian in the 3x3
+  eigen decomposition; it now uses shared scratch, which made converting
+  rows about six times faster.
+
+**Edits on a streamed object.** Its rows are the span's and change with
+every swap, so anything that keeps rows would act on the wrong gaussians
+after the next one. Keeping every node's results by stable row id and
+re-applying them per swap was too big to do safely here; instead
+stream-gate.ts refuses, at EditHistory.add, any op on a streamed
+object's rows - selections, deletions, looks, measure, relight, inspect
+and the motion edits - and offers to load the model whole, with the
+memory that needs (`stream.loadWhole`: same object, same place, the
+model whole, and the user repeats the edit). Allowed are the ops on the
+object as a whole: transform (not align or ground plane), time nodes,
+motion scale and blur, SH bands, debug views (worked out again per
+span), keyframes, rename, add and remove. Export and project save
+refuse the same way, since they would write one span as the model.
+
+Audio (`GSV_audio`) is read by entry ranges as before, not with the
+whole file, but every segment is decoded at import (about 23 MB of PCM
+per stereo minute), not streamed by segment. A URL-streamed GSV loads no
+audio.
+
+Measured (synthetic f32 files, SH 3, served over HTTP Range from a local
+test server, WebGL2, budget 1 GB): 1.1 GB / 4.3M rows: first frame 3.4 s,
+1.8M rows resident, tab +0.85 GB (peak 1.85 GB), swaps 0.9 to 3 s per
+2.5 s window. 5.5 GB / 21.4M rows: 4M rows are static or global, so no
+window fits 1 GB and it warns; first frame 22 s, 6.9M rows resident, tab
+3.6 to 4.2 GB (peak 4.3 GB), GPU process 2 GB, a far seek 7 to 14 s (I/O
+about 50 MB/s through the test server). Content that dense outruns the
+read at 1x and buffers.
+
+---
 
 ## A dropped GSV adds an import node
 

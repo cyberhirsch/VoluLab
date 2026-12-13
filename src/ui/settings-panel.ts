@@ -238,6 +238,30 @@ class SettingsPanel extends Container {
         cameraFlySpeedRow.append(cameraFlySpeedLabel);
         cameraFlySpeedRow.append(cameraFlySpeedSlider);
 
+        // the memory a GSV streamed by time window keeps resident, MB
+
+        const streamBudgetRow = new Container({
+            class: 'settings-panel-row'
+        });
+
+        const streamBudgetLabel = new Label({
+            class: 'settings-panel-row-label'
+        });
+        i18n.bindText(streamBudgetLabel, 'panel.settings.stream-budget');
+
+        const streamBudgetSlider = new SliderInput({
+            class: 'settings-panel-row-slider',
+            min: 128,
+            max: 16384,
+            sliderMin: 256,
+            sliderMax: 8192,
+            precision: 0,
+            value: 2048
+        });
+
+        streamBudgetRow.append(streamBudgetLabel);
+        streamBudgetRow.append(streamBudgetSlider);
+
         // centers size
 
         const centersSizeRow = new Container({
@@ -452,6 +476,7 @@ class SettingsPanel extends Container {
         this.append(showBoundDimensionsRow);
         this.append(showCameraPosesRow);
         this.append(showCameraInfoRow);
+        this.append(streamBudgetRow);
         this.append(resetRow);
 
         // handle panel visibility
@@ -497,6 +522,17 @@ class SettingsPanel extends Container {
         fieldDefault(centersSizeSlider, preferred('camera.splatSize'));
         fieldDefault(cameraFlySpeedSlider, preferred('camera.flySpeed'));
         fieldDefault(fovSlider, preferred('camera.fov'));
+        fieldDefault(streamBudgetSlider, preferred('stream.budget'));
+
+        // streaming budget: takes effect for the next GSV opened
+
+        events.on('stream.budget', (value: number) => {
+            streamBudgetSlider.value = value;
+        });
+
+        streamBudgetSlider.on('change', (value: number) => {
+            events.fire('stream.setBudget', value);
+        });
 
         // splat size
 

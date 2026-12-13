@@ -19,6 +19,15 @@ type EigenResult = {
 
 const TWO_PI_3 = (2 * Math.PI) / 3;
 
+// Scratch, and the one result every call hands back: valid until the next
+// call. The callers condition millions of gaussians one after another (a
+// streamed GSV converts its rows as they arrive), and a handful of small
+// typed arrays allocated per call made that several times slower.
+const M = new Float64Array(9);
+const C = new Float64Array(9);
+const TMP = new Float64Array(3);
+const RESULT: EigenResult = { values: [0, 0, 0], vectors: new Float64Array(9) };
+
 // cross product of rows i and j of a row-major 3x3
 const rowCross = (m: Float64Array, i: number, j: number, out: Float64Array, o: number) => {
     const a0 = m[i * 3], a1 = m[i * 3 + 1], a2 = m[i * 3 + 2];
@@ -35,12 +44,11 @@ const eigenvector = (
     xx: number, xy: number, xz: number, yy: number, yz: number, zz: number,
     lambda: number, out: Float64Array, o: number
 ): number => {
-    const m = new Float64Array([
-        xx - lambda, xy, xz,
-        xy, yy - lambda, yz,
-        xz, yz, zz - lambda
-    ]);
-    const c = new Float64Array(9);
+    const m = M;
+    m[0] = xx - lambda; m[1] = xy; m[2] = xz;
+    m[3] = xy; m[4] = yy - lambda; m[5] = yz;
+    m[6] = xz; m[7] = yz; m[8] = zz - lambda;
+    const c = C;
     rowCross(m, 0, 1, c, 0);
     rowCross(m, 0, 2, c, 3);
     rowCross(m, 1, 2, c, 6);
@@ -83,17 +91,31 @@ const orthogonal = (m: Float64Array, src: number, dst: number) => {
 };
 
 /**
- * Decompose the symmetric matrix given by its six unique entries.
+ * Decompose the symmetric matrix given by its six unique entries. The
+ * result is shared: it holds until the next call.
  */
 const eigenSymmetric3 = (
     xx: number, xy: number, xz: number, yy: number, yz: number, zz: number
 ): EigenResult => {
-    const identity = () => new Float64Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
+    const identity = () => {
+        const m = RESULT.vectors;
+        m[0] = 1; m[1] = 0; m[2] = 0;
+        m[3] = 0; m[4] = 1; m[5] = 0;
+        m[6] = 0; m[7] = 0; m[8] = 1;
+        return m;
+    };
+    const result = (l0: number, l1: number, l2: number) => {
+        RESULT.values[0] = l0;
+        RESULT.values[1] = l1;
+        RESULT.values[2] = l2;
+        return RESULT;
+    };
 
     // scale-normalise
     const mag = Math.max(Math.abs(xx), Math.abs(xy), Math.abs(xz), Math.abs(yy), Math.abs(yz), Math.abs(zz));
     if (!(mag > 0) || !Number.isFinite(mag)) {
-        return { values: [0, 0, 0], vectors: identity() };
+        identity();
+        return result(0, 0, 0);
     }
     const s = 1 / mag;
     xx *= s; xy *= s; xz *= s; yy *= s; yz *= s; zz *= s;
@@ -138,7 +160,7 @@ const eigenSymmetric3 = (
     const distinct12 = Math.abs(l1 - l2) > 1e-9 * Math.max(spread, 1e-30);
 
     if (distinct01 || distinct12) {
-        const tmp = new Float64Array(3);
+        const tmp = TMP;
         if (distinct01) {
             // l0 is separated: solve for it, then for l2, complete with a cross
             eigenvector(xx, xy, xz, yy, yz, zz, l0, tmp, 0);
@@ -166,7 +188,7 @@ const eigenSymmetric3 = (
     }
     // fully isotropic: identity stands
 
-    return { values: [l0 * mag, l1 * mag, l2 * mag], vectors };
+    return result(l0 * mag, l1 * mag, l2 * mag);
 };
 
 /**

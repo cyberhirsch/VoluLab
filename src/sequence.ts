@@ -361,6 +361,14 @@ const registerSequenceEvents = (events: Events, scene: Scene) => {
     events.function('sequence.source', () => source);
     events.function('sequence.splat', () => splat);
 
+    /**
+     * Another source for an object played on the GPU: a streamed model
+     * loaded whole (gsv-stream-events.ts) plays on in the same object.
+     */
+    events.function('sequence.replaceSource', (of: Splat, next: FrameSource) => {
+        if (gpuSources.has(of)) gpuSources.set(of, next);
+    });
+
     /** the source an object plays from: a model on the GPU, or the slot's */
     events.function('sequence.sourceOf', (of: Splat | null) => {
         if (!of) return null;

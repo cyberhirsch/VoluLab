@@ -27,6 +27,7 @@ import type { RelightSettings } from './relight/relighter';
 import { Serializer } from './serializer';
 import { vertexShader, fragmentShader, gsplatCenter, gsplatModify, vertexShaderWGSL, fragmentShaderWGSL, gsplatCenterWGSL, gsplatModifyWGSL } from './shaders/splat-shader';
 import { DebugResolved, DebugStash, DebugView, debugChannelAvailable, resolveDebugView } from './splat-debug';
+import { packSplatRows } from './splat-pack';
 import { State, SplatState } from './splat-state';
 import { TimeMap, resolveTime, timeSpan } from './time-map';
 import { Transform } from './transform';
@@ -157,6 +158,13 @@ class Splat extends Element {
     motion: SplatMotion | null = null;
     // the time asked for last. What is drawn follows within a sort
     motionTime = 0;
+    /**
+     * A model streamed by time window (gsv-stream-source.ts): told every
+     * time shown, so it can fetch ahead of it. Its data is the resident
+     * part of the model, swapped as the playhead moves (replaceData with
+     * a motion).
+     */
+    stream: { seek(t: number): void } | null = null;
     private motionTexture: Texture | null = null;
     private falloffTexture: Texture | null = null;
     // sorts the model in a worker of its own (see motion-sort.ts)
@@ -439,8 +447,20 @@ class Splat extends Element {
     // flickering on screen during the swap (the old frame masks the new one's
     // first sort), matching the previous per-frame load behaviour. The user's
     // transform is carried across so it persists.
-    async replaceData(asset: Asset) {
+    //
+    // With `motion`, the new data is a 4D model's with that motion (a
+    // streamed model's next span): its textures are made for the new data
+    // before it is bound, so the new entity never draws with the old ones,
+    // and the old entity stays until the new one's first sort is in, so
+    // nothing blanks while the sort worker takes the new rows in.
+    async replaceData(asset: Asset, motion?: SplatMotion) {
         const oldEntity = this.entity;
+        const oldMotionTextures = motion ? [this.motionTexture, this.falloffTexture] : [];
+        if (motion) {
+            this.motion = motion;
+            this.motionTexture = this.motionTextureOf(asset, 'splatMotion', PIXELFORMAT_RGBA32F, motion.velocityTime, 4);
+            this.falloffTexture = this.motionTextureOf(asset, 'splatFalloff', PIXELFORMAT_R32F, motion.falloff, 1);
+        }
         const oldAsset = this.asset;
         const oldStateTexture = this.stateTexture;
         const oldTransformTexture = this.transformTexture;
@@ -479,6 +499,11 @@ class Splat extends Element {
         await this.updateState(State.deleted);
         if (!this.scene.lockedRenderMode) {
             await this.waitForRender();
+            if (motion && this.motionSorter) {
+                await Promise.race([this.motionSorter.firstSort, new Promise((resolve) => {
+                    setTimeout(resolve, 3000);
+                })]);
+            }
         }
 
         // notify dependents (e.g. the centers overlay, which parents itself under
@@ -495,6 +520,7 @@ class Splat extends Element {
         oldDebugTexture?.destroy();
         oldAsset.registry?.remove(oldAsset);
         oldAsset.unload();
+        oldMotionTextures.forEach(t => t?.destroy());
 
         this.changedCounter++;
         this.scene.forceRender = true;
@@ -505,29 +531,11 @@ class Splat extends Element {
      * gaussian at its temporal centre; showTime then picks the frame.
      */
     setMotion(motion: SplatMotion) {
-        const { device } = this.asset.resource as GSplatResource;
-        const { x: width, y: height } = (this.asset.resource as any).textureDimensions;
-        const texture = (name: string, format: number, data: Float32Array, stride: number) => {
-            const padded = new Float32Array(width * height * stride);
-            padded.set(data.subarray(0, Math.min(data.length, padded.length)));
-            return new Texture(device, {
-                name,
-                width,
-                height,
-                format,
-                mipmaps: false,
-                minFilter: FILTER_NEAREST,
-                magFilter: FILTER_NEAREST,
-                addressU: ADDRESS_CLAMP_TO_EDGE,
-                addressV: ADDRESS_CLAMP_TO_EDGE,
-                levels: [padded]
-            });
-        };
         this.motionTexture?.destroy();
         this.falloffTexture?.destroy();
         this.motion = motion;
-        this.motionTexture = texture('splatMotion', PIXELFORMAT_RGBA32F, motion.velocityTime, 4);
-        this.falloffTexture = texture('splatFalloff', PIXELFORMAT_R32F, motion.falloff, 1);
+        this.motionTexture = this.motionTextureOf(this.asset, 'splatMotion', PIXELFORMAT_RGBA32F, motion.velocityTime, 4);
+        this.falloffTexture = this.motionTextureOf(this.asset, 'splatFalloff', PIXELFORMAT_R32F, motion.falloff, 1);
         this.attachMotionSorter();
         // a debug node asking for a motion channel had nothing to show until now
         if (this.debugViews.length) {
@@ -543,6 +551,68 @@ class Splat extends Element {
     }
 
     /**
+     * A streamed model's resident set changed in place (gsv-stream-source.ts):
+     * the rows in `ranges` hold other gaussians now, already written to the
+     * data's columns and to `motion`'s arrays, and `motion`'s layout says
+     * which rows each block holds. Only those rows of the GPU textures are
+     * packed again, and the sort worker takes the new layout.
+     */
+    updateStreamedRows(motion: SplatMotion, ranges: [number, number][]) {
+        const resource = this.asset.resource as any;
+        packSplatRows(resource, this.splatData, ranges);
+        const write = (texture: Texture | null, data: Float32Array, stride: number) => {
+            if (!texture) return;
+            const out = texture.lock() as Float32Array;
+            for (const [start, count] of ranges) {
+                out.set(data.subarray(start * stride, (start + count) * stride), start * stride);
+            }
+            texture.unlock();
+        };
+        write(this.motionTexture, motion.velocityTime, 4);
+        write(this.falloffTexture, motion.falloff, 1);
+        // the sort worker is made from the sorter's own copy of the centres
+        const centers = this.entity.gsplat.instance.sorter.centers as Float32Array;
+        const x = this.splatData.getProp('x'), y = this.splatData.getProp('y'), z = this.splatData.getProp('z');
+        for (const [start, count] of ranges) {
+            for (let i = start; i < start + count; i++) {
+                centers[i * 3] = x[i];
+                centers[i * 3 + 1] = y[i];
+                centers[i * 3 + 2] = z[i];
+            }
+        }
+        this.motion = motion;
+        this.attachMotionSorter();
+        if (this.debugViews.length) {
+            this.debugTexture?.destroy();
+            this.debugTexture = null;
+            this.buildDebugView();
+            this.rebuildMaterial(this.scene.events.invoke('view.bands'));
+        }
+        this.changedCounter++;
+        if (this.scene) this.scene.forceRender = true;
+    }
+
+    // a motion channel as a texture the size of the asset's data textures
+    private motionTextureOf(asset: Asset, name: string, format: number, data: Float32Array, stride: number) {
+        const { device } = asset.resource as GSplatResource;
+        const { x: width, y: height } = (asset.resource as any).textureDimensions;
+        const padded = new Float32Array(width * height * stride);
+        padded.set(data.subarray(0, Math.min(data.length, padded.length)));
+        return new Texture(device, {
+            name,
+            width,
+            height,
+            format,
+            mipmaps: false,
+            minFilter: FILTER_NEAREST,
+            magFilter: FILTER_NEAREST,
+            addressU: ADDRESS_CLAMP_TO_EDGE,
+            addressV: ADDRESS_CLAMP_TO_EDGE,
+            levels: [padded]
+        });
+    }
+
+    /**
      * Show the 4D model at normalised time t. The GPU moves and fades the
      * gaussians; the depth order at t comes from the sort worker, which
      * holds the model, so a frame costs the main thread one message. The
@@ -551,6 +621,7 @@ class Splat extends Element {
     showTime(t: number) {
         this.motionTime = t;
         this.motionSorter.show(t);
+        this.stream?.seek(t);
     }
 
     /** How far the gaussians travel, against how far they were trained to. */

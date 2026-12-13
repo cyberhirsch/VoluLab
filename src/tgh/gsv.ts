@@ -1,5 +1,6 @@
 import { ZipReadFileSystem } from '@playcanvas/splat-transform';
 
+import { allocTensors, F32Page, GLOBAL_LEVEL, putDynamicRows, putStaticRows, StaticPage } from './gsv-rows';
 import { checkCodebooks, decodePalette, decodeWebpPage, encodeWebpPages, MotionPage, WebpCodebooks, WebpPageInfo } from './gsv-webp';
 import { TghModel } from './tgh-model';
 import { version } from '../../package.json';
@@ -32,14 +33,7 @@ import { storedZipBlob, ZipEntry } from '../io/write/stored-zip';
  * first in the model, so they are first in the active set.
  */
 
-const GLOBAL_LEVEL = -1;
-
 const STATIC_PAGE = 'static';
-
-// the temporal mean and log temporal std a static gaussian is given in the
-// model: its lifetime falloff over the sequence is 1 to float precision
-const STATIC_T = 0.5;
-const STATIC_LOG_STD_T = Math.log(1e4);
 
 // a global gaussian is static when, over the whole sequence, it moves less
 // than this fraction of its own thinnest extent (one std) ...
@@ -91,15 +85,6 @@ type GsvPage = {
     velMaxs?: number[];
 };
 
-/** A static page's attributes: plain 3D gaussians, rows in file order. */
-type StaticPage = {
-    mean: Float32Array;         // N x 3
-    logScale: Float32Array;     // N x 3
-    rot: Float32Array;          // N x 4, wxyz
-    opacity: Float32Array;      // N, logit
-    sh: Float32Array;           // N x (3 + 3K)
-};
-
 type GsvBlock = {
     level: number;
     segment?: number;
@@ -139,16 +124,6 @@ const requireLittleEndian = () => {
 };
 
 const bytesOf = (a: Float32Array) => new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
-
-/** A page's attributes in the checkpoint's form, rows in file order. */
-type F32Page = {
-    mean: Float32Array;         // N x 4: x, y, z, t
-    logScale: Float32Array;     // N x 4: sx, sy, sz, st
-    rotL: Float32Array;         // N x 4, wxyz
-    rotR: Float32Array;         // N x 4, wxyz
-    opacity: Float32Array;      // N, logit
-    sh: Float32Array;           // N x (3 + 3K): dc, then each rest coefficient's r, g, b
-};
 
 // Morton order of a block's rows: neighbours in space become neighbours in
 // the textures, which WebP compresses better and sorting likes
@@ -486,6 +461,84 @@ const readFloats = async (fs: ZipReadFileSystem, name: string, length: number) =
     return new Float32Array(bytes.slice().buffer);
 };
 
+/**
+ * A GSV's meta.json, checked: the version, the extensions it requires, the
+ * encodings and kinds of its pages, the hierarchy and every block, before
+ * anything is decoded - a block that is not a whole run of rows inside its
+ * page would read garbage. Shared by the whole reader below and the
+ * streaming one (gsv-stream.ts).
+ */
+const checkGsvMeta = (meta: GsvMeta) => {
+    if (meta.asset?.format !== 'gsv') {
+        throw new Error('not a GSV file');
+    }
+    if (!meta.asset.version?.startsWith('1.')) {
+        throw new Error(`GSV version ${meta.asset.version} is not supported`);
+    }
+    if (meta.extensionsRequired?.length) {
+        throw new Error(`GSV extensions not supported: ${meta.extensionsRequired.join(', ')}`);
+    }
+
+    const pages = new Map(meta.pages.map(p => [p.id, p]));
+    for (const page of meta.pages) {
+        if (page.encoding !== 'f32' && page.encoding !== 'webp') {
+            throw new Error(`GSV page ${page.id}: the ${page.encoding} encoding is not supported yet`);
+        }
+        if (page.kind !== 'dynamic' && page.kind !== 'static') {
+            throw new Error(`GSV page ${page.id}: kind ${page.kind}`);
+        }
+    }
+
+    const K = REST_COEFFS[meta.sh.bands];
+    if (K === undefined) {
+        throw new Error(`GSV: ${meta.sh.bands} SH bands`);
+    }
+    const usesWebp = meta.pages.some(p => p.encoding === 'webp');
+    if (usesWebp && meta.pages.some(p => p.encoding !== 'webp')) {
+        // the two encodings hold different forms of the primitive
+        throw new Error('GSV: pages of both encodings in one file are not supported');
+    }
+    if (usesWebp && !meta.codebooks) {
+        throw new Error('GSV: webp pages but no codebooks');
+    }
+    if (usesWebp) {
+        checkCodebooks(meta.codebooks, K);
+    }
+
+    if (!Array.isArray(meta.levels) || !meta.levels.every(len => Number.isFinite(len) && len > 0)) {
+        throw new Error('GSV: levels must be positive segment lengths');
+    }
+    for (const page of meta.pages) {
+        if (!Number.isInteger(page.count) || page.count < 0) {
+            throw new Error(`GSV page ${page.id}: count ${page.count}`);
+        }
+    }
+    for (const block of meta.blocks) {
+        const page = pages.get(block.page);
+        if (!page) {
+            throw new Error(`GSV: a block names page ${block.page}, which does not exist`);
+        }
+        if (page.kind === 'static') {
+            throw new Error(`GSV: a block names the static page ${block.page}`);
+        }
+        if ('tiers' in block) {
+            throw new Error(`GSV: tiered blocks (page ${block.page}) are not supported yet`);
+        }
+        if (!Number.isInteger(block.start) || !Number.isInteger(block.count) ||
+            block.start < 0 || block.count < 0 || block.start + block.count > page.count) {
+            throw new Error(`GSV: a block lies outside page ${block.page}`);
+        }
+        if (block.level !== GLOBAL_LEVEL && !(Number.isInteger(block.level) && block.level >= 0 && block.level < meta.levels.length)) {
+            throw new Error(`GSV: a block names level ${block.level}, of ${meta.levels.length}`);
+        }
+        if (block.segment !== undefined && !(Number.isInteger(block.segment) && block.segment >= 0)) {
+            throw new Error(`GSV: a block names segment ${block.segment}`);
+        }
+    }
+
+    return { pages, K, shStride: 3 + 3 * K, usesWebp };
+};
+
 /** A GSV file as a TGH model. */
 const readGsv = async (blob: Blob): Promise<TghModel> => {
     requireLittleEndian();
@@ -493,96 +546,15 @@ const readGsv = async (blob: Blob): Promise<TghModel> => {
     const fs = new ZipReadFileSystem(new BlobReadSource(blob));
     try {
         const meta = JSON.parse(new TextDecoder().decode(await readEntry(fs, 'meta.json'))) as GsvMeta;
-        if (meta.asset?.format !== 'gsv') {
-            throw new Error('not a GSV file');
-        }
-        if (!meta.asset.version?.startsWith('1.')) {
-            throw new Error(`GSV version ${meta.asset.version} is not supported`);
-        }
-        if (meta.extensionsRequired?.length) {
-            throw new Error(`GSV extensions not supported: ${meta.extensionsRequired.join(', ')}`);
-        }
-
-        const pages = new Map(meta.pages.map(p => [p.id, p]));
-        for (const page of meta.pages) {
-            if (page.encoding !== 'f32' && page.encoding !== 'webp') {
-                throw new Error(`GSV page ${page.id}: the ${page.encoding} encoding is not supported yet`);
-            }
-            if (page.kind !== 'dynamic' && page.kind !== 'static') {
-                throw new Error(`GSV page ${page.id}: kind ${page.kind}`);
-            }
-        }
+        const { pages, K, shStride, usesWebp } = checkGsvMeta(meta);
         const staticPages = meta.pages.filter(p => p.kind === 'static');
-
-        const K = REST_COEFFS[meta.sh.bands];
-        if (K === undefined) {
-            throw new Error(`GSV: ${meta.sh.bands} SH bands`);
-        }
-        const shStride = 3 + 3 * K;
         const read = (name: string) => readEntry(fs, name);
-        const usesWebp = meta.pages.some(p => p.encoding === 'webp');
-        if (usesWebp && meta.pages.some(p => p.encoding !== 'webp')) {
-            // the two encodings hold different forms of the primitive
-            throw new Error('GSV: pages of both encodings in one file are not supported');
-        }
-        if (usesWebp && !meta.codebooks) {
-            throw new Error('GSV: webp pages but no codebooks');
-        }
-        if (usesWebp) {
-            checkCodebooks(meta.codebooks, K);
-        }
-
-        // the hierarchy and the blocks, before anything is decoded: a block
-        // that is not a whole run of rows inside its page would read garbage
-        if (!Array.isArray(meta.levels) || !meta.levels.every(len => Number.isFinite(len) && len > 0)) {
-            throw new Error('GSV: levels must be positive segment lengths');
-        }
-        for (const page of meta.pages) {
-            if (!Number.isInteger(page.count) || page.count < 0) {
-                throw new Error(`GSV page ${page.id}: count ${page.count}`);
-            }
-        }
-        for (const block of meta.blocks) {
-            const page = pages.get(block.page);
-            if (!page) {
-                throw new Error(`GSV: a block names page ${block.page}, which does not exist`);
-            }
-            if (page.kind === 'static') {
-                throw new Error(`GSV: a block names the static page ${block.page}`);
-            }
-            if ('tiers' in block) {
-                throw new Error(`GSV: tiered blocks (page ${block.page}) are not supported yet`);
-            }
-            if (!Number.isInteger(block.start) || !Number.isInteger(block.count) ||
-                block.start < 0 || block.count < 0 || block.start + block.count > page.count) {
-                throw new Error(`GSV: a block lies outside page ${block.page}`);
-            }
-            if (block.level !== GLOBAL_LEVEL && !(Number.isInteger(block.level) && block.level >= 0 && block.level < meta.levels.length)) {
-                throw new Error(`GSV: a block names level ${block.level}, of ${meta.levels.length}`);
-            }
-            if (block.segment !== undefined && !(Number.isInteger(block.segment) && block.segment >= 0)) {
-                throw new Error(`GSV: a block names segment ${block.segment}`);
-            }
-        }
 
         const palette = usesWebp ? await decodePalette(read, meta.codebooks, K) : null;
 
         const numStatic = staticPages.reduce((sum, p) => sum + p.count, 0);
         const N = numStatic + meta.blocks.reduce((sum, b) => sum + b.count, 0);
-
-        const xyz = new Float32Array(N * 3);
-        const t = new Float32Array(N);
-        const scaling = new Float32Array(N * 3);
-        const scalingT = new Float32Array(N);
-        const rotL = new Float32Array(usesWebp ? 0 : N * 4);
-        const rotR = new Float32Array(usesWebp ? 0 : N * 4);
-        const rot3 = usesWebp ? new Float32Array(N * 4) : undefined;
-        const velocity = usesWebp ? new Float32Array(N * 3) : undefined;
-        const opacity = new Float32Array(N);
-        const featuresDc = new Float32Array(N * 3);
-        const featuresRest = new Float32Array(N * K * 3);
-        const level = new Int32Array(N);
-        const segment = new Int32Array(N);
+        const tensors = allocTensors(N, K, usesWebp);
 
         // a page is read once, whichever block asks first
         const loaded = new Map<string, F32Page | MotionPage>();
@@ -624,71 +596,18 @@ const readGsv = async (blob: Blob): Promise<TghModel> => {
                     sh: await readFloats(fs, `${id}/sh.bin`, c * shStride)
                 };
             }
-            // webp pages decode four wide (the fourth unused), f32 ones three
-            const stride = page.encoding === 'webp' ? 4 : 3;
-            for (let i = 0; i < c; i++, n++) {
-                xyz.set(d.mean.subarray(i * stride, i * stride + 3), n * 3);
-                scaling.set(d.logScale.subarray(i * stride, i * stride + 3), n * 3);
-                t[n] = STATIC_T;
-                scalingT[n] = STATIC_LOG_STD_T;
-                const w = d.rot[i * 4], x = d.rot[i * 4 + 1], y = d.rot[i * 4 + 2], z = d.rot[i * 4 + 3];
-                if (rot3) {
-                    rot3.set(d.rot.subarray(i * 4, i * 4 + 4), n * 4);
-                    // velocity stays zero
-                } else {
-                    // the quaternion pair whose 4D rotation L(l) R(r) is this
-                    // 3D rotation with the time axis left alone
-                    rotL[n * 4] = w; rotL[n * 4 + 1] = z; rotL[n * 4 + 2] = -y; rotL[n * 4 + 3] = x;
-                    rotR[n * 4] = w; rotR[n * 4 + 1] = z; rotR[n * 4 + 2] = -y; rotR[n * 4 + 3] = -x;
-                }
-                opacity[n] = d.opacity[i];
-                featuresDc.set(d.sh.subarray(i * shStride, i * shStride + 3), n * 3);
-                featuresRest.set(d.sh.subarray(i * shStride + 3, (i + 1) * shStride), n * K * 3);
-                level[n] = GLOBAL_LEVEL;
-                segment[n] = 0;
-            }
+            putStaticRows(tensors, n, d, 0, c, page.encoding === 'webp' ? 4 : 3, K);
+            n += c;
         }
 
         for (const block of meta.blocks) {
             const d = await pageData(block.page);
-            for (let i = block.start; i < block.start + block.count; i++, n++) {
-                xyz[n * 3] = d.mean[i * 4];
-                xyz[n * 3 + 1] = d.mean[i * 4 + 1];
-                xyz[n * 3 + 2] = d.mean[i * 4 + 2];
-                t[n] = d.mean[i * 4 + 3];
-                scaling[n * 3] = d.logScale[i * 4];
-                scaling[n * 3 + 1] = d.logScale[i * 4 + 1];
-                scaling[n * 3 + 2] = d.logScale[i * 4 + 2];
-                scalingT[n] = d.logScale[i * 4 + 3];
-                if ('rotL' in d) {
-                    rotL.set(d.rotL.subarray(i * 4, i * 4 + 4), n * 4);
-                    rotR.set(d.rotR.subarray(i * 4, i * 4 + 4), n * 4);
-                } else {
-                    rot3.set(d.rot.subarray(i * 4, i * 4 + 4), n * 4);
-                    velocity.set(d.velocity.subarray(i * 3, i * 3 + 3), n * 3);
-                }
-                opacity[n] = d.opacity[i];
-                featuresDc.set(d.sh.subarray(i * shStride, i * shStride + 3), n * 3);
-                featuresRest.set(d.sh.subarray(i * shStride + 3, (i + 1) * shStride), n * K * 3);
-                level[n] = block.level;
-                segment[n] = block.segment ?? 0;
-            }
+            putDynamicRows(tensors, n, d, block.start, block.count, K, block.level, block.segment ?? 0);
+            n += block.count;
         }
 
         return TghModel.fromTensors({
-            xyz,
-            t,
-            scaling,
-            scalingT,
-            rotL,
-            rotR,
-            velocity,
-            rot3,
-            opacity,
-            featuresDc,
-            featuresRest,
-            level,
-            segment,
+            ...tensors,
             segLen: Float64Array.from(meta.levels),
             meta: {
                 frames: meta.time?.frames ?? null,
@@ -701,4 +620,14 @@ const readGsv = async (blob: Blob): Promise<TghModel> => {
     }
 };
 
-export { readGsv, writeGsv, standsStill, type GsvMeta };
+export {
+    readGsv,
+    writeGsv,
+    standsStill,
+    checkGsvMeta,
+    requireLittleEndian,
+    STATIC_PAGE,
+    type GsvMeta,
+    type GsvPage,
+    type GsvBlock
+};

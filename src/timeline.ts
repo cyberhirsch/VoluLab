@@ -119,6 +119,10 @@ const registerTimelineEvents = (events: Events) => {
             // With audio in the scene its clock is the master: the frame
             // shown is the one the sound being heard belongs to (audio-engine.ts).
             const clock = events.invoke('audio.clock') as number | null;
+            // a streamed model whose playhead is past what is resident
+            // holds the playhead until its span is in (gsv-stream-events.ts);
+            // the audio clock, where it leads, does not wait
+            if (clock === null && events.invoke('stream.buffering')) return;
             time = clock ?? (time + dt * frameRate) % frames;
             setFrame(Math.floor(time));
             events.fire('timeline.time', time);
