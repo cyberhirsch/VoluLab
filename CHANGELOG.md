@@ -9,6 +9,34 @@ months finds out why before they change it.
 
 ---
 
+## Delete removes an import node
+
+Before, Delete with an import node selected in the graph did nothing: the
+graph only removes history ops, an import node is not one, and the graph
+swallowed the key (so the viewport's "delete selected gaussians" did not
+fire either - it still does not).
+
+Now Delete on an import node removes it with what it alone brought in, as
+one step of the history (RemoveImportOp, edit-ops.ts): an object's import
+node takes the object, its audio and every node on its chain; an audio
+file's takes its track; a capture's (photos, a video, a dataset) takes the
+import op, and its resize, crop and pose nodes stay, unwired, unless they
+were selected too, when they go in the same step. Other lanes stay; a wire
+from what went into a node that stays is drawn cut. Anything else selected
+is removed from the history as before.
+
+The step does not take ops out of the history: it takes the object out of
+the scene, and undo puts it back. The chain's nodes stay where they are,
+applied to the object while it is out; the graph does not draw them, and a
+project leaves them and the object out (`edit.gone`, `edit.live` in
+edit-history.ts). So undo and redo are a scene add and remove, and a
+replay goes through the step like any other. While a PLY sequence's object
+is out the sequence keeps it and loads no frames.
+
+- A capture node left unwired still holds its old input underneath: run
+  again by hand, it would use it.
+- An object put back by undo comes back last in the object list.
+
 ## Audio comes from the import node
 
 There is no audio node any more (AudioOp is gone). A GSV's GSV_audio

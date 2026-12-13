@@ -1,7 +1,8 @@
 import { Container } from '@playcanvas/pcui';
 
 import { SceneAudio } from '../audio/scene-audio';
-import { AnimTrackEditOp, DatasetOp, PoseOp, EditOp, LightPoseOp, MultiOp, PlacePivotOp, PortSpec, PrimitivePoseOp, SelectOp, SelectStep, ShapeTransformOp, SourceKind, TransformNodeOp, isDatasetInput, principalOp } from '../edit-ops';
+import { isGone } from '../edit-history';
+import { AnimTrackEditOp, DatasetOp, PoseOp, EditOp, isImageNode, LightPoseOp, MultiOp, PlacePivotOp, PortSpec, PrimitivePoseOp, SelectOp, SelectStep, ShapeTransformOp, SourceKind, TransformNodeOp, isDatasetInput, principalOp } from '../edit-ops';
 import { Events } from '../events';
 import { LOOK_LABELS, LOOK_NODES } from '../look/nodes';
 import { SceneCamera } from '../scene-camera';
@@ -36,7 +37,8 @@ import { SELECTION_NODE_LABELS, selectionNodeAddItems, selectionNodeItems } from
  *   double-click a node    move the history cursor there
  *   F / A                  frame selection / frame all
  *   M                      bypass
- *   Delete                 remove from history
+ *   Delete                 remove from history; on an import node, delete
+ *                          it with what it brought in (undoable)
  *
  * The keys apply while the pane has focus, which a click gives it. Ctrl+A is
  * deliberately left alone: it already selects every gaussian.
@@ -669,11 +671,46 @@ class GraphPanel extends Container {
         .sort((a, b) => a - b);
     }
 
+    /**
+     * Delete what is selected. An import node - an object's, an audio
+     * file's, a capture's - goes with what it alone brought in: its object
+     * and that object's audio, and the nodes on the object's chain, as one
+     * step undo takes back (RemoveImportOp). A capture's resize, crop and
+     * pose nodes stay, unwired, unless they are selected too; then they go
+     * in the same step. Anything else selected is taken out of the history
+     * as before.
+     */
     private removeSelected() {
-        const indices = this.selectedIndices();
-        if (!indices.length) return;
+        const selected = this.nodes.filter(n => this.selection.has(n.key));
+        const targets: object[] = [];
+        selected.forEach((n) => {
+            if (n.index === -1 && n.splat instanceof Splat) targets.push(n.splat);
+            else if (n.index === -1 && n.key instanceof SceneAudio) targets.push(n.key);
+            else if (n.key instanceof DatasetOp) targets.push(n.key);
+        });
+
+        const goneWith = new Set<object>(targets);
+        const capture = targets.some(t => t instanceof DatasetOp);
+        const hidden: EditOp[] = [];
+        const indices: number[] = [];
+        selected.forEach((n) => {
+            if (n.index === -1 || targets.includes(n.key)) return;
+            const op = n.key as EditOp;
+            // on a deleted object's chain: it goes with the object
+            if (isGone(op, goneWith)) return;
+            // a capture's chain, selected with its import node
+            const camerasOf = op instanceof TransformNodeOp && op.subject instanceof PoseOp;
+            if (capture && (isImageNode(op) || op instanceof PoseOp || camerasOf)) {
+                hidden.push(op);
+                return;
+            }
+            indices.push(n.index);
+        });
+        if (!targets.length && !indices.length) return;
+
         this.setSelection([]);
-        this.events.invoke('edit.removeAt', indices);
+        if (indices.length) this.events.invoke('edit.removeAt', indices.sort((a, b) => a - b));
+        if (targets.length) this.events.fire('edit.removeImports', targets, hidden);
     }
 
     private bypassSelected() {
@@ -728,6 +765,10 @@ class GraphPanel extends Container {
             { ops: EditOp[]; cursor: number };
         const splats = (this.events.invoke('scene.allSplats') ?? []) as Splat[];
 
+        // what deleted import nodes took out: not drawn, and a wire from
+        // one into a node that stays is drawn cut
+        const gone = (this.events.invoke('edit.gone') ?? new Set()) as Set<object>;
+
         // lane key -> the nodes in it, left to right. Insertion order of the
         // map is the row order on screen.
         const lanes = new Map<object | null, NodeModel[]>();
@@ -778,7 +819,7 @@ class GraphPanel extends Container {
                 splat: null,
                 terminal: true,
                 audio: [track],
-                ports: [{ name: 'follow', label: 'follow', accepts: ['object', 'primitive'], source: (track.follow as object) ?? null }],
+                ports: [{ name: 'follow', label: 'follow', accepts: ['object', 'primitive'], source: track.follow && !gone.has(track.follow) ? track.follow : null }],
                 key: track
             });
         });
@@ -786,8 +827,10 @@ class GraphPanel extends Container {
         // nodes that consume more than the object they sit on
         const crossLinks: { op: EditOp, node: NodeModel }[] = [];
 
+        const livePorts = (op: EditOp) => portsOf(op)?.map(p => (p.source && gone.has(p.source) ? { ...p, source: null } : p));
+
         ops.forEach((op, i) => {
-            if (isGestureOnly(op)) {
+            if (isGestureOnly(op) || isGone(op, gone)) {
                 return;
             }
 
@@ -806,7 +849,7 @@ class GraphPanel extends Container {
                     applied: i < cursor,
                     splat: sceneOutput,
                     bypassed: !!op.bypassed,
-                    ports: portsOf(op),
+                    ports: livePorts(op),
                     outLabel: (op as any).outputLabel,
                     key: op
                 });
@@ -888,7 +931,7 @@ class GraphPanel extends Container {
                 bypassed: !!op.bypassed,
                 // frozen only when nothing in it can be re-run
                 frozen: steps.length && !select?.mesh ? steps.every(s => !isParametric(s.query)) : undefined,
-                ports: portsOf(op),
+                ports: livePorts(op),
                 outLabel: (op as any).outputLabel,
                 key: op
             });

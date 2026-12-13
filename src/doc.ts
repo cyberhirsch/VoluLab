@@ -610,9 +610,11 @@ const registerDocEvents = (scene: Scene, events: Events) => {
             const lights = (events.invoke('light.list') ?? []) as SceneLight[];
             const primitives = (events.invoke('primitive.list') ?? []) as ScenePrimitive[];
             const audioTracks = (events.invoke('audio.list') ?? []) as SceneAudio[];
-            const history = (events.invoke('edit.history')?.ops ?? []) as EditOp[];
+            // the history less what deleted import nodes took out: those
+            // objects are not stored, and neither are their nodes
+            const history = (events.invoke('edit.live')?.ops ?? []) as EditOp[];
             const voxels = scene.getElementsByType(ElementType.voxel) as Voxels[];
-            const { ops: allOps, cursor } = events.invoke('edit.history') as { ops: EditOp[], cursor: number };
+            const { ops: allOps, cursor } = events.invoke('edit.live') as { ops: EditOp[], cursor: number };
 
             // A 4D model playing on the GPU is stored as the file it was read
             // from. Where that file is not at hand the object is stored as

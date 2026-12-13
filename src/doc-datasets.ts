@@ -47,8 +47,9 @@ const storeDatasets = (ops: EditOp[], cursor: number, splats: Splat[], placeOf: 
     const datasets = applied.filter(o => o instanceof DatasetOp) as DatasetOp[];
     const poses = applied.filter(o => o instanceof PoseOp) as PoseOp[];
     const imageNodes = applied.filter(isImageNode);
-    // where a dataset input is, among the import and image nodes stored
-    const refOf = (op: DatasetInput | undefined) => (op instanceof DatasetOp ? { dataset: datasets.indexOf(op) } :
+    // where a dataset input is, among the import and image nodes stored;
+    // nothing for one not stored (its import node deleted): unwired
+    const refOf = (op: DatasetInput | undefined) => (op instanceof DatasetOp && datasets.includes(op) ? { dataset: datasets.indexOf(op) } :
         (op && isImageNode(op) && imageNodes.includes(op) ? { image: imageNodes.indexOf(op) } : {}));
     const trains = applied.filter(o => o instanceof TrainOp) as TrainOp[];
     const files: ProjectFile[] = [];
@@ -93,7 +94,7 @@ const storeDatasets = (ops: EditOp[], cursor: number, splats: Splat[], placeOf: 
 
     const storedImageNodes = imageNodes.map((op, r) => {
         const source = op.source as any;
-        const inputSource = op.datasetOp?.source as any;
+        const inputSource = Object.keys(refOf(op.datasetOp)).length ? op.datasetOp?.source as any : null;
         const inputImages: { name: string, data: Blob }[] = inputSource?.kind === 'images' ? inputSource.images : [];
         const images = op.madeFrom && source?.kind === 'images' ?
             source.images.map((image: { name: string, data: Blob, frame?: Frame }, k: number) => {

@@ -143,6 +143,11 @@ const registerSequenceEvents = (events: Events, scene: Scene) => {
             return;
         }
 
+        // out of the scene (its import node deleted): nothing to show
+        if (splat && !splat.scene) {
+            return;
+        }
+
         // coalesce while a frame is in flight (rapid scrubbing)
         if (loading) {
             nextFrame = frame;
@@ -225,8 +230,10 @@ const registerSequenceEvents = (events: Events, scene: Scene) => {
 
     // "Remove Splat" destroys the sequence's splat directly: the sequence
     // goes with it, or every later frame change works on a destroyed element
+    // (A deleted import node takes it out as a step of the history, which
+    // undo takes back: the sequence keeps it, and waits.)
     events.on('scene.elementRemoved', (element: unknown) => {
-        if (splat && element === splat) {
+        if (splat && element === splat && !events.invoke('edit.applying')) {
             release();
         }
     });
