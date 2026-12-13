@@ -139,7 +139,29 @@ const serviceWorker = {
     cache: false
 };
 
+// a streamed GSV's rows convert in workers of their own (gsv-stream.ts)
+const gsvConvertWorker = {
+    input: 'src/tgh/gsv-convert-worker.ts',
+    output: {
+        file: 'dist/gsv-convert-worker.js',
+        format: 'esm',
+        sourcemap: SOURCEMAP
+    },
+    plugins: [
+        resolve({ browser: true }),
+        typescript({
+            tsconfig: './tsconfig.json',
+            outDir: undefined,
+            declaration: false
+        }),
+        BUILD_TYPE !== 'debug' && terser()
+    ],
+    treeshake: 'smallest',
+    cache: false
+};
+
 export default [
     application,
-    serviceWorker
+    serviceWorker,
+    gsvConvertWorker
 ];

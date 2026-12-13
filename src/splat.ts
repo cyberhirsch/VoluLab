@@ -27,6 +27,7 @@ import type { RelightSettings } from './relight/relighter';
 import { Serializer } from './serializer';
 import { vertexShader, fragmentShader, gsplatCenter, gsplatModify, vertexShaderWGSL, fragmentShaderWGSL, gsplatCenterWGSL, gsplatModifyWGSL } from './shaders/splat-shader';
 import { DebugResolved, DebugStash, DebugView, debugChannelAvailable, resolveDebugView } from './splat-debug';
+import { packSplatRows } from './splat-pack';
 import { State, SplatState } from './splat-state';
 import { TimeMap, resolveTime, timeSpan } from './time-map';
 import { Transform } from './transform';
@@ -547,6 +548,48 @@ class Splat extends Element {
         if (this.scene) {
             this.rebuildMaterial(this.scene.events.invoke('view.bands'));
         }
+    }
+
+    /**
+     * A streamed model's resident set changed in place (gsv-stream-source.ts):
+     * the rows in `ranges` hold other gaussians now, already written to the
+     * data's columns and to `motion`'s arrays, and `motion`'s layout says
+     * which rows each block holds. Only those rows of the GPU textures are
+     * packed again, and the sort worker takes the new layout.
+     */
+    updateStreamedRows(motion: SplatMotion, ranges: [number, number][]) {
+        const resource = this.asset.resource as any;
+        packSplatRows(resource, this.splatData, ranges);
+        const write = (texture: Texture | null, data: Float32Array, stride: number) => {
+            if (!texture) return;
+            const out = texture.lock() as Float32Array;
+            for (const [start, count] of ranges) {
+                out.set(data.subarray(start * stride, (start + count) * stride), start * stride);
+            }
+            texture.unlock();
+        };
+        write(this.motionTexture, motion.velocityTime, 4);
+        write(this.falloffTexture, motion.falloff, 1);
+        // the sort worker is made from the sorter's own copy of the centres
+        const centers = this.entity.gsplat.instance.sorter.centers as Float32Array;
+        const x = this.splatData.getProp('x'), y = this.splatData.getProp('y'), z = this.splatData.getProp('z');
+        for (const [start, count] of ranges) {
+            for (let i = start; i < start + count; i++) {
+                centers[i * 3] = x[i];
+                centers[i * 3 + 1] = y[i];
+                centers[i * 3 + 2] = z[i];
+            }
+        }
+        this.motion = motion;
+        this.attachMotionSorter();
+        if (this.debugViews.length) {
+            this.debugTexture?.destroy();
+            this.debugTexture = null;
+            this.buildDebugView();
+            this.rebuildMaterial(this.scene.events.invoke('view.bands'));
+        }
+        this.changedCounter++;
+        if (this.scene) this.scene.forceRender = true;
     }
 
     // a motion channel as a texture the size of the asset's data textures

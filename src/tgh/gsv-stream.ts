@@ -1,17 +1,8 @@
-import {
-    allocTensors,
-    checkGsvMeta,
-    F32Page,
-    GLOBAL_LEVEL,
-    GsvMeta,
-    GsvPage,
-    putDynamicRows,
-    putStaticRows,
-    requireLittleEndian,
-    StaticPage
-} from './gsv';
+import { checkGsvMeta, GsvMeta, GsvPage, requireLittleEndian } from './gsv';
+import { ConvertJob, ConvertResult, convertRows } from './gsv-convert-worker';
+import { allocTensors, F32Page, GLOBAL_LEVEL, putDynamicRows, putStaticRows, StaticPage } from './gsv-rows';
 import { decodePalette, decodeWebpPage, MotionPage, WebpPageInfo } from './gsv-webp';
-import { TghModel } from './tgh-model';
+import { frameColumnNames, restFrameOf } from './tgh-condition';
 
 /**
  * Reading a GSV by time window instead of whole (format-gsv.md, sections 3,
@@ -39,7 +30,7 @@ import { TghModel } from './tgh-model';
  * swap is under way.
  *
  * Each block's rows are converted as they are read into the columns the
- * GPU plays (TghModel.restFrame: each gaussian at its temporal centre, plus
+ * GPU plays (restFrame, tgh-condition.ts: each gaussian at its temporal centre, plus
  * velocity and falloff), in chunks, so no more than a chunk of the file's
  * own form is held at a time.
  */
@@ -243,19 +234,16 @@ type StreamUnit = {
 };
 
 // the columns of the frame the GPU plays, in PLY property order (restFrame)
-const columnNames = (K: number) => {
-    const names = ['x', 'y', 'z', 'f_dc_0', 'f_dc_1', 'f_dc_2'];
-    for (let c = 0; c < 3 * K; c++) names.push(`f_rest_${c}`);
-    names.push('opacity', 'scale_0', 'scale_1', 'scale_2', 'rot_0', 'rot_1', 'rot_2', 'rot_3');
-    return names;
-};
+const columnNames = frameColumnNames;
 
 /**
- * What one resident row costs, in bytes: its columns, its velocity, time
- * and falloff, and what the GPU textures, the sort worker and the editor
- * keep per row besides (estimated).
+ * What one resident row costs the tab, in bytes: its columns (4 per
+ * column), its velocity, time and falloff (20), the CPU copies the engine
+ * keeps of the packed textures (96) and of the motion textures (20), three
+ * copies of its centre (36), the sort workers' copies (32) and the state
+ * and order bytes (about 26).
  */
-const bytesPerRow = (K: number) => 4 * columnNames(K).length + 20 + 32;
+const bytesPerRow = (K: number) => 4 * columnNames(K).length + 230;
 
 /** One span's rows, ready to play: columns, motion, and where each unit sits. */
 type Span = {
@@ -422,46 +410,75 @@ class GsvStream {
         return { from, to };
     }
 
+    /** The units alive in span k. */
+    unitsOf(k: number) {
+        const { from, to } = this.spanRange(k);
+        return this.unitsIn(from, to);
+    }
+
     /**
-     * Build span k: its units' rows as playable columns. Units that `previous`
-     * holds are copied from it; the rest are read. `cancelled` is asked
-     * between reads, and a build it says is no longer wanted stops (null).
-     *
-     * Units to read that lie next to each other in one page - the writer
-     * puts a window's segments of a level side by side - are read as one
-     * run, a range read per attribute, cut into chunks of CHUNK_ROWS: a
-     * fine level has thousands of blocks of a few hundred rows each, and
-     * a request per block per attribute would be all overhead.
+     * Build span k: its units' rows as playable columns, in arrays of
+     * `capacity` rows (at least the span's), the rows past the span's left
+     * invisible for units to come. `cancelled` is asked between reads, and
+     * a build it says is no longer wanted stops (null).
      */
-    async buildSpan(k: number, previous: Span | null, cancelled: () => boolean, progress?: (done: number, total: number) => void): Promise<Span | null> {
+    async buildSpan(k: number, capacity: number, cancelled: () => boolean, progress?: (done: number, total: number) => void): Promise<Span | null> {
         const { from, to } = this.spanRange(k);
         const units = this.unitsIn(from, to);
         const rows = units.reduce((sum, u) => sum + u.count, 0);
+        const size = Math.max(rows, capacity, 1);
         const names = columnNames(this.K);
         const columns = new Map<string, Float32Array>();
-        names.forEach(name => columns.set(name, new Float32Array(rows)));
-        const velocityTime = new Float32Array(rows * 4);
-        const falloff = new Float32Array(rows);
+        names.forEach(name => columns.set(name, new Float32Array(size)));
+        // the spare rows: transparent, a point, unrotated
+        ['opacity', 'scale_0', 'scale_1', 'scale_2'].forEach(name => columns.get(name).fill(-20, rows));
+        columns.get('rot_0').fill(1, rows);
+        const velocityTime = new Float32Array(size * 4);
+        const falloff = new Float32Array(size);
         const offsets = new Map<string, number>();
-
-        const fresh: StreamUnit[] = [];
         let at = 0;
         for (const unit of units) {
             offsets.set(unit.key, at);
-            const was = previous?.offsets.get(unit.key);
-            if (was !== undefined) {
-                for (const name of names) {
-                    columns.get(name).set(previous.columns.get(name).subarray(was, was + unit.count), at);
-                }
-                velocityTime.set(previous.velocityTime.subarray(was * 4, (was + unit.count) * 4), at * 4);
-                falloff.set(previous.falloff.subarray(was, was + unit.count), at);
-            } else if (unit.count > 0) {
-                fresh.push(unit);
-            }
             at += unit.count;
         }
+        const ok = await this.readInto(units, unit => ({ columns: names.map(n => columns.get(n)), velocityTime, falloff, at: offsets.get(unit.key) }), cancelled, progress);
+        if (!ok) return null;
+        const numAlways = units.filter(u => u.level === GLOBAL_LEVEL).reduce((sum, u) => sum + u.count, 0);
+        return { k, from, to, rows, units, offsets, columns, velocityTime, falloff, numAlways };
+    }
 
-        // the units to read as runs of adjacent rows of one page, in chunks
+    /** Units' rows as playable columns, each unit's arrays of its own. */
+    async readUnits(units: StreamUnit[], cancelled: () => boolean, progress?: (done: number, total: number) => void) {
+        const names = columnNames(this.K);
+        const out = new Map<string, { columns: Float32Array[], velocityTime: Float32Array, falloff: Float32Array }>();
+        for (const unit of units) {
+            out.set(unit.key, {
+                columns: names.map(() => new Float32Array(unit.count)),
+                velocityTime: new Float32Array(unit.count * 4),
+                falloff: new Float32Array(unit.count)
+            });
+        }
+        const ok = await this.readInto(units, unit => ({ ...out.get(unit.key), at: 0 }), cancelled, progress);
+        return ok ? out : null;
+    }
+
+    /**
+     * Read units and convert them into the arrays `place` gives for each,
+     * from row `at` on, columns in columnNames order.
+     *
+     * Units that lie next to each other in one page - the writer puts a
+     * window's segments of a level side by side - are read as one run, a
+     * range read per attribute, cut into chunks of CHUNK_ROWS: a fine level
+     * has thousands of blocks of a few hundred rows each, and a request per
+     * block per attribute would be all overhead.
+     */
+    private async readInto(
+        units: StreamUnit[],
+        place: (unit: StreamUnit) => { columns: Float32Array[], velocityTime: Float32Array, falloff: Float32Array, at: number },
+        cancelled: () => boolean,
+        progress?: (done: number, total: number) => void
+    ) {
+        const fresh = units.filter(u => u.count > 0);
         fresh.sort((a, b) => (a.page.id < b.page.id ? -1 : a.page.id > b.page.id ? 1 : a.start - b.start));
         const chunks: Piece[][] = [];
         let chunk: Piece[] = [];
@@ -487,33 +504,55 @@ class GsvStream {
 
         const toRead = fresh.reduce((sum, u) => sum + u.count, 0);
         let read = 0;
-        // a webp page decodes whole: once per build, whichever unit asks first
-        const pages = new Map<string, MotionPage>();
-        for (const pieces of chunks) {
-            if (cancelled()) return null;
-            const model = await this.readPieces(pieces, pages);
-            if (cancelled()) return null;
-            const frame = model.restFrame();
+        const scatter = (pieces: Piece[], result: ConvertResult) => {
             let o = 0;
             for (const { unit, from: c, count: n } of pieces) {
-                const dst = offsets.get(unit.key) + c;
-                for (const name of names) {
-                    columns.get(name).set(frame.props.get(name).subarray(o, o + n), dst);
+                const dst = place(unit);
+                const d = dst.at + c;
+                for (let i = 0; i < dst.columns.length; i++) {
+                    dst.columns[i].set(result.columns[i].subarray(o, o + n), d);
                 }
-                velocityTime.set(frame.velocityTime.subarray(o * 4, (o + n) * 4), dst * 4);
-                falloff.set(frame.falloff.subarray(o, o + n), dst);
+                dst.velocityTime.set(result.velocityTime.subarray(o * 4, (o + n) * 4), d * 4);
+                dst.falloff.set(result.falloff.subarray(o, o + n), d);
                 o += n;
                 read += n;
             }
             progress?.(read, toRead);
-        }
+        };
 
-        const numAlways = units.filter(u => u.level === GLOBAL_LEVEL).reduce((sum, u) => sum + u.count, 0);
-        return { k, from, to, rows, units, offsets, columns, velocityTime, falloff, numAlways };
+        // Read a chunk, hand it to a conversion worker, read the next while
+        // it converts: reading and converting overlap, and the workers run
+        // side by side. No more chunks are out than there are workers and
+        // one, so what is held in the file's own form stays a few chunks.
+        const pool = await this.convertPool();
+        const inFlight = new Set<Promise<void>>();
+        // a webp page decodes whole: once per read, whichever unit asks first
+        const pages = new Map<string, MotionPage>();
+        for (const pieces of chunks) {
+            if (cancelled()) return false;
+            const job = await this.readPieces(pieces, pages);
+            if (cancelled()) return false;
+            if ('columns' in job) {
+                scatter(pieces, job);
+                continue;
+            }
+            const done = pool.run(job).then(result => scatter(pieces, result));
+            inFlight.add(done);
+            done.then(() => inFlight.delete(done), () => inFlight.delete(done));
+            while (inFlight.size > pool.size) {
+                await Promise.race(inFlight);
+            }
+        }
+        await Promise.all(inFlight);
+        return !cancelled();
     }
 
-    // adjacent pieces of one page (or one decoded webp page), as a model of their own
-    private async readPieces(pieces: Piece[], pages: Map<string, MotionPage>) {
+    /**
+     * Adjacent pieces of one page: an f32 page's rows read and made a job
+     * for a conversion worker, or a webp page's decoded and converted here
+     * (the motion form it holds needs no conditioning, only a copy).
+     */
+    private async readPieces(pieces: Piece[], pages: Map<string, MotionPage>): Promise<ConvertJob | ConvertResult> {
         const { K } = this;
         const shStride = 3 + 3 * K;
         const page = pieces[0].unit.page;
@@ -521,7 +560,26 @@ class GsvStream {
         const id = page.id;
         const n = pieces.reduce((sum, p) => sum + p.count, 0);
         const first = pieces[0].unit.start + pieces[0].from;
-        const tensors = allocTensors(n, K, this.usesWebp);
+
+        if (this.usesWebp) {
+            let d = pages.get(id);
+            if (!d) {
+                d = await decodeWebpPage(name => this.readEntry(name), id, page.count, page as WebpPageInfo, this.meta.codebooks, K, this.palette, isStatic);
+                pages.set(id, d);
+            }
+            const tensors = allocTensors(n, K, true);
+            let o = 0;
+            for (const { unit, from, count } of pieces) {
+                if (isStatic) {
+                    putStaticRows(tensors, o, d, unit.start + from, count, 4, K);
+                } else {
+                    putDynamicRows(tensors, o, d, unit.start + from, count, K, unit.level, unit.segment);
+                }
+                o += count;
+            }
+            const frame = restFrameOf(tensors, n, K);
+            return { id: 0, columns: [...frame.props.values()], velocityTime: frame.velocityTime, falloff: frame.falloff };
+        }
 
         const floats = async (file: string, per: number) => {
             const buffer = await this.index.read(`${id}/${file}`, first * per * 4, (first + n) * per * 4);
@@ -530,49 +588,151 @@ class GsvStream {
             }
             return new Float32Array(buffer);
         };
-
-        // where each piece's rows start in `d`, and the call that puts them
-        let put: (o: number, piece: Piece) => void;
-        if (this.usesWebp) {
-            let d = pages.get(id);
-            if (!d) {
-                d = await decodeWebpPage(name => this.readEntry(name), id, page.count, page as WebpPageInfo, this.meta.codebooks, K, this.palette, isStatic);
-                pages.set(id, d);
-            }
-            put = (o, { unit, from, count }) => (isStatic ?
-                putStaticRows(tensors, o, d, unit.start + from, count, 4, K) :
-                putDynamicRows(tensors, o, d, unit.start + from, count, K, unit.level, unit.segment));
-        } else if (isStatic) {
-            const d: StaticPage = {
-                mean: await floats('mean.bin', 3),
-                logScale: await floats('logScale.bin', 3),
-                rot: await floats('rot.bin', 4),
-                opacity: await floats('opacity.bin', 1),
-                sh: await floats('sh.bin', shStride)
-            };
-            put = (o, { count }) => putStaticRows(tensors, o, d, o, count, 3, K);
+        // the attributes' ranges read side by side: over HTTP each is a
+        // request, and one after another they would wait on each other
+        let data: StaticPage | F32Page;
+        if (isStatic) {
+            const [mean, logScale, rot, opacity, sh] = await Promise.all([
+                floats('mean.bin', 3), floats('logScale.bin', 3), floats('rot.bin', 4), floats('opacity.bin', 1), floats('sh.bin', shStride)
+            ]);
+            data = { mean, logScale, rot, opacity, sh };
         } else {
-            const d: F32Page = {
-                mean: await floats('mean.bin', 4),
-                logScale: await floats('logScale.bin', 4),
-                rotL: await floats('rotL.bin', 4),
-                rotR: await floats('rotR.bin', 4),
-                opacity: await floats('opacity.bin', 1),
-                sh: await floats('sh.bin', shStride)
-            };
-            put = (o, { unit, count }) => putDynamicRows(tensors, o, d, o, count, K, unit.level, unit.segment);
+            const [mean, logScale, rotL, rotR, opacity, sh] = await Promise.all([
+                floats('mean.bin', 4), floats('logScale.bin', 4), floats('rotL.bin', 4), floats('rotR.bin', 4), floats('opacity.bin', 1), floats('sh.bin', shStride)
+            ]);
+            data = { mean, logScale, rotL, rotR, opacity, sh };
         }
-        let o = 0;
-        for (const piece of pieces) {
-            put(o, piece);
-            o += piece.count;
-        }
+        return {
+            id: 0,
+            K,
+            isStatic,
+            rows: n,
+            data,
+            pieces: pieces.map(p => ({ count: p.count, level: p.unit.level, segment: p.unit.segment }))
+        };
+    }
 
-        return TghModel.fromTensors({
-            ...tensors,
-            segLen: this.levels,
-            meta: { frames: null, fps: null, zUp: false }
+    private pool: Promise<ConvertPool> | null = null;
+
+    private convertPool() {
+        // eslint-disable-next-line no-use-before-define
+        this.pool ??= ConvertPool.create();
+        return this.pool;
+    }
+
+    /** Let go of the conversion workers. */
+    close() {
+        this.pool?.then(pool => pool.close());
+        this.pool = null;
+    }
+}
+
+/**
+ * The conversion workers (gsv-convert-worker.ts): a few, never more than a
+ * quarter of the cores - the machine is shared with playback, the sort
+ * workers and whatever else runs. A worker that does not answer a first
+ * message (its script missing, a page that forbids workers) is left out,
+ * and with none the conversion runs on the main thread instead.
+ */
+class ConvertPool {
+    private workers: Worker[] = [];
+    private idle: Worker[] = [];
+    private waiting: { job: ConvertJob, resolve: (r: ConvertResult) => void, reject: (e: Error) => void }[] = [];
+    private running: Map<number, { worker: Worker, resolve: (r: ConvertResult) => void, reject: (e: Error) => void }> = new Map();
+    private nextId = 1;
+
+    static async create() {
+        const pool = new ConvertPool();
+        const size = Math.max(1, Math.min(4, Math.floor((navigator.hardwareConcurrency || 4) / 4)));
+        try {
+            const url = new URL('gsv-convert-worker.js', document.baseURI);
+            const ready = Array.from({ length: size }, () => new Promise<Worker | null>((resolve) => {
+                const worker = new Worker(url, { type: 'module' });
+                const timer = setTimeout(() => {
+                    worker.terminate();
+                    resolve(null);
+                }, 5000);
+                worker.onerror = () => {
+                    clearTimeout(timer);
+                    worker.terminate();
+                    resolve(null);
+                };
+                worker.onmessage = () => {
+                    clearTimeout(timer);
+                    resolve(worker);
+                };
+                // an empty job, answered at once: the script runs
+                const none = new Float32Array(0);
+                worker.postMessage({ id: 0, K: 0, isStatic: true, rows: 0, data: { mean: none, logScale: none, rot: none, opacity: none, sh: none }, pieces: [] });
+            }));
+            pool.workers = (await Promise.all(ready)).filter(Boolean);
+        } catch {
+            pool.workers = [];
+        }
+        for (const worker of pool.workers) {
+            worker.onmessage = (message: MessageEvent) => pool.answer(worker, message.data);
+            worker.onerror = (event: ErrorEvent) => pool.fail(worker, new Error(event.message || 'GSV conversion worker failed'));
+        }
+        pool.idle = [...pool.workers];
+        return pool;
+    }
+
+    get size() {
+        return Math.max(1, this.workers.length);
+    }
+
+    run(job: ConvertJob): Promise<ConvertResult> {
+        if (!this.workers.length) {
+            return Promise.resolve(convertRows(job));
+        }
+        return new Promise((resolve, reject) => {
+            this.waiting.push({ job, resolve, reject });
+            this.next();
         });
+    }
+
+    private next() {
+        while (this.idle.length && this.waiting.length) {
+            const worker = this.idle.pop();
+            const { job, resolve, reject } = this.waiting.shift();
+            const id = this.nextId++;
+            this.running.set(id, { worker, resolve, reject });
+            // the rows go over without a copy: the main thread is done with them
+            const transfer = (Object.values(job.data) as Float32Array[]).map(a => a.buffer);
+            worker.postMessage({ ...job, id }, transfer as any[]);
+        }
+    }
+
+    private answer(worker: Worker, data: ConvertResult & { error?: string }) {
+        const entry = this.running.get(data.id);
+        if (!entry) return;
+        this.running.delete(data.id);
+        this.idle.push(worker);
+        if (data.error) {
+            entry.reject(new Error(data.error));
+        } else {
+            entry.resolve(data);
+        }
+        this.next();
+    }
+
+    private fail(worker: Worker, error: Error) {
+        for (const [id, entry] of this.running) {
+            if (entry.worker === worker) {
+                this.running.delete(id);
+                entry.reject(error);
+            }
+        }
+        this.idle.push(worker);
+        this.next();
+    }
+
+    close() {
+        this.workers.forEach(w => w.terminate());
+        this.workers = [];
+        this.idle = [];
+        this.waiting.forEach(w => w.reject(new Error('GSV stream closed')));
+        this.waiting = [];
     }
 }
 
